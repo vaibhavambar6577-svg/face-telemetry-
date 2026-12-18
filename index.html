@@ -3,30 +3,220 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-  <title>Mobile Face Telemetry</title>
+  <title>AuraLens — Face Telemetry Studio</title>
   <style>
-    body { margin: 0; font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; }
-    .bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; background: #161b22; }
-    button { padding: 10px 14px; border: 0; border-radius: 8px; font-weight: 600; background: #2f81f7; color: #fff; }
-    button.sec { background: #30363d; }
-    .stage { position: relative; width: 100%; max-width: 640px; margin: 0 auto; }
-    video, canvas { width: 100%; display: block; transform: scaleX(-1); }
-    canvas { position: absolute; inset: 0; pointer-events: none; }
-    .hud { padding: 12px; font-size: 14px; line-height: 1.5; background: #161b22; border-top: 1px solid #30363d; }
-    .warn { color: #f0883e; font-size: 12px; }
+    :root {
+      --bg: #070a10;
+      --panel: rgba(18, 24, 38, 0.78);
+      --panel-solid: #111726;
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --bad: #fb7185;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(900px 500px at 15% -10%, rgba(56, 189, 248, 0.16), transparent 60%),
+        radial-gradient(800px 500px at 90% 0%, rgba(129, 140, 248, 0.14), transparent 55%),
+        var(--bg);
+    }
+    .app {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 16px;
+      display: grid;
+      gap: 14px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 16px;
+      border-radius: 16px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .dot {
+      width: 10px; height: 10px; border-radius: 999px;
+      background: var(--muted); box-shadow: 0 0 0 4px rgba(148, 163, 184, 0.15);
+    }
+    .dot.live { background: var(--ok); box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.2); }
+    .dot.file { background: var(--accent); box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.2); }
+    h1 { margin: 0; font-size: 16px; letter-spacing: 0.2px; }
+    .sub { font-size: 12px; color: var(--muted); }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button, label.btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 9px 13px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      background: rgba(30, 41, 59, 0.75);
+      cursor: pointer;
+      transition: transform 0.08s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    button:hover, label.btn:hover { border-color: rgba(56, 189, 248, 0.5); }
+    button:active, label.btn:active { transform: scale(0.98); }
+    button.primary {
+      border: none;
+      color: #041019;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    }
+    button.ghost.active { border-color: var(--accent); color: var(--accent); }
+    input[type="file"] { display: none; }
+
+    .stage-card {
+      border-radius: 20px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--panel-solid);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+    .stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      max-height: 62dvh;
+      background: #05070c;
+    }
+    video, canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .mirrored { transform: scaleX(-1); }
+    canvas { pointer-events: none; }
+
+    .status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      font-size: 12.5px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      background: rgba(11, 16, 28, 0.9);
+    }
+    .status-strip strong { color: var(--text); font-weight: 600; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    .metric {
+      padding: 13px 14px;
+      border-radius: 16px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+    }
+    .metric .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); }
+    .metric .v { margin-top: 6px; font-size: 20px; font-weight: 700; }
+    .metric .hint { margin-top: 3px; font-size: 11.5px; color: var(--muted); }
+
+    .bar-wrap {
+      margin-top: 8px;
+      height: 7px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--ok), var(--warn), var(--bad));
+      transition: width 0.15s ease;
+    }
+    .disclaimer {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 0 4px;
+    }
   </style>
 </head>
 <body>
-  <div class="bar">
-    <button id="startBtn">Start Camera</button>
-    <button id="calBtn" class="sec">Calibrate Baseline</button>
-    <button id="dlBtn" class="sec">Export JSONL</button>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <span id="modeDot" class="dot"></span>
+        <div>
+          <h1>AuraLens Telemetry</h1>
+          <div class="sub">Live camera or uploaded video • MediaPipe 478-pt &amp; blendshapes</div>
+        </div>
+      </div>
+      <div class="controls">
+        <button id="liveBtn" class="primary">Live Camera</button>
+        <label class="btn" for="fileInput">Upload Video</label>
+        <input id="fileInput" type="file" accept="video/*" />
+        <button id="mirrorBtn" class="ghost active">Mirror: Auto</button>
+        <button id="calBtn">Calibrate</button>
+        <button id="dlBtn">Export JSONL</button>
+      </div>
+    </header>
+
+    <div class="stage-card">
+      <div class="stage">
+        <video id="vid" playsinline controls muted></video>
+        <canvas id="cvs"></canvas>
+      </div>
+      <div class="status-strip">
+        <span id="statusText">Ready. Choose <strong>Live Camera</strong> or <strong>Upload Video</strong>.</span>
+        <span id="frameCount">0 frames logged</span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="metric">
+        <div class="k">Expression</div>
+        <div class="v" id="mExpr">—</div>
+        <div class="hint" id="mConf">Confidence: —</div>
+      </div>
+      <div class="metric">
+        <div class="k">Blink Rate</div>
+        <div class="v" id="mBlink">0/m</div>
+        <div class="hint">Rolling 60s window</div>
+      </div>
+      <div class="metric">
+        <div class="k">Asymmetry</div>
+        <div class="v" id="mAsym">0.000</div>
+        <div class="hint" id="mBase">Baseline: neutral</div>
+      </div>
+      <div class="metric">
+        <div class="k">Head Pose</div>
+        <div class="v" id="mPose">0° / 0°</div>
+        <div class="hint">Yaw / Pitch estimate</div>
+      </div>
+      <div class="metric">
+        <div class="k">Incongruence (Cue)</div>
+        <div class="v" id="mInc">0.00</div>
+        <div class="bar-wrap"><div class="bar-fill" id="incBar"></div></div>
+      </div>
+    </div>
+
+    <div class="disclaimer">
+      Heuristic telemetry only: incongruence flags baseline drift, asymmetry, or blink spikes—not ground-truth lie detection.
+    </div>
   </div>
-  <div class="stage">
-    <video id="vid" playsinline muted autoplay></video>
-    <canvas id="cvs"></canvas>
-  </div>
-  <div class="hud" id="hud">Ready. Serve over HTTPS for camera access.</div>
 
   <script type="module">
     import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3";
@@ -34,14 +224,38 @@
     const vid = document.getElementById("vid");
     const cvs = document.getElementById("cvs");
     const ctx = cvs.getContext("2d");
-    const hud = document.getElementById("hud");
+    const fileInput = document.getElementById("fileInput");
+    const modeDot = document.getElementById("modeDot");
+    const statusText = document.getElementById("statusText");
+    const frameCount = document.getElementById("frameCount");
 
-    let landmarker, stream, running = false;
+    const mExpr = document.getElementById("mExpr");
+    const mConf = document.getElementById("mConf");
+    const mBlink = document.getElementById("mBlink");
+    const mAsym = document.getElementById("mAsym");
+    const mBase = document.getElementById("mBase");
+    const mPose = document.getElementById("mPose");
+    const mInc = document.getElementById("mInc");
+    const incBar = document.getElementById("incBar");
+
+    let landmarker = null;
+    let stream = null;
+    let mode = "idle"; // "live" | "file"
+    let mirrorMode = "auto"; // "auto" | "on" | "off"
+    let rafId = null;
+    let lastVideoTime = -1;
+
     const logs = [];
     const blinkTimes = [];
     let eyeClosed = false;
     const asymBaseline = [];
     let baseExpr = "neutral";
+
+    function applyMirror() {
+      const shouldMirror = mirrorMode === "on" || (mirrorMode === "auto" && mode === "live");
+      vid.classList.toggle("mirrored", shouldMirror);
+      cvs.classList.toggle("mirrored", shouldMirror);
+    }
 
     function inferExpression(bs) {
       const smile = ((bs.mouthSmileLeft || 0) + (bs.mouthSmileRight || 0)) * 0.5;
@@ -75,16 +289,24 @@
       return sum / pairs.length;
     }
 
-    async function init() {
+    function extractPose(res) {
+      const mat = res.facialTransformationMatrixes?.[0]?.data;
+      if (!mat || mat.length < 16) return { yaw: 0, pitch: 0 };
+      const pitch = Math.asin(Math.max(-1, Math.min(1, -mat[8]))) * (180 / Math.PI);
+      const yaw = Math.atan2(mat[4], mat[0]) * (180 / Math.PI);
+      return { yaw, pitch };
+    }
+
+    async function ensureModel() {
+      if (landmarker) return;
       const vision = await FilesetResolver.forVisionTasks(
         "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
       );
       const modelUrl =
         "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
-
       for (const delegate of ["GPU", "CPU"]) {
         try {
-          hud.textContent = `Loading MediaPipe model (${delegate})...`;
+          statusText.textContent = `Loading MediaPipe model (${delegate})...`;
           landmarker = await FaceLandmarker.createFromOptions(vision, {
             baseOptions: { modelAssetPath: modelUrl, delegate },
             runningMode: "VIDEO",
@@ -94,61 +316,106 @@
           });
           return;
         } catch (err) {
-          console.warn(`${delegate} failed:`, err);
+          console.warn(delegate, err);
         }
       }
-      throw new Error("Could not initialize FaceLandmarker on GPU or CPU.");
+      throw new Error("Failed to initialize MediaPipe on GPU or CPU.");
     }
 
-    document.getElementById("startBtn").onclick = async () => {
+    function stopStream() {
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = null;
+      lastVideoTime = -1;
+    }
+
+    document.getElementById("liveBtn").onclick = async () => {
       try {
-        if (!landmarker) {
-          hud.textContent = "Loading MediaPipe model...";
-          await init();
-        }
-        hud.textContent = "Starting camera...";
+        stopStream();
+        await ensureModel();
+        mode = "live";
+        modeDot.className = "dot live";
+        vid.controls = false;
+        vid.muted = true;
+        applyMirror();
+        statusText.textContent = "Requesting camera access...";
         stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
           audio: false
         });
         vid.srcObject = stream;
         await vid.play();
-        cvs.width = vid.videoWidth || 640;
-        cvs.height = vid.videoHeight || 480;
-        running = true;
-        hud.textContent = "Camera live. Looking for a face...";
-        requestAnimationFrame(loop);
+        statusText.textContent = "Live camera active. Looking for a face...";
+        rafId = requestAnimationFrame(loop);
       } catch (err) {
-        hud.innerHTML = `<span class="warn">Error: ${err.message || err}</span>`;
+        statusText.textContent = `Error: ${err.message || err}`;
       }
+    };
+
+    fileInput.onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        stopStream();
+        await ensureModel();
+        mode = "file";
+        modeDot.className = "dot file";
+        vid.srcObject = null;
+        vid.controls = true;
+        vid.muted = false;
+        applyMirror();
+        vid.src = URL.createObjectURL(file);
+        await vid.play();
+        statusText.textContent = `Analyzing uploaded video: ${file.name}`;
+        rafId = requestAnimationFrame(loop);
+      } catch (err) {
+        statusText.textContent = `Error: ${err.message || err}`;
+      }
+    };
+
+    const mirrorBtn = document.getElementById("mirrorBtn");
+    mirrorBtn.onclick = () => {
+      mirrorMode = mirrorMode === "auto" ? "on" : mirrorMode === "on" ? "off" : "auto";
+      mirrorBtn.textContent = `Mirror: ${mirrorMode[0].toUpperCase() + mirrorMode.slice(1)}`;
+      applyMirror();
     };
 
     document.getElementById("calBtn").onclick = () => {
       asymBaseline.length = 0;
-      const last = logs[logs.at(-1)];
+      const last = logs.at(-1);
       if (last) baseExpr = last.expression;
+      mBase.textContent = `Baseline: ${baseExpr}`;
     };
 
     document.getElementById("dlBtn").onclick = () => {
       const blob = new Blob([logs.map(x => JSON.stringify(x)).join("\n")], { type: "application/jsonl" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = "mobile_face_telemetry.jsonl";
+      a.download = `auralens_${mode}_telemetry.jsonl`;
       a.click();
     };
 
     function loop() {
-      if (!running) return;
+      if (mode === "idle") return;
       try {
-        if (vid.readyState >= 2) {
+        if (vid.readyState >= 2 && vid.currentTime !== lastVideoTime) {
+          lastVideoTime = vid.currentTime;
+          if (cvs.width !== vid.videoWidth || cvs.height !== vid.videoHeight) {
+            cvs.width = vid.videoWidth || 640;
+            cvs.height = vid.videoHeight || 480;
+          }
+
           const res = landmarker.detectForVideo(vid, performance.now());
           ctx.clearRect(0, 0, cvs.width, cvs.height);
 
           if (res.faceLandmarks?.[0]) {
             const lm = res.faceLandmarks[0];
-            ctx.fillStyle = "#58a6ff";
-            for (let i = 0; i < lm.length; i += 6) {
-              ctx.fillRect(lm[i].x * cvs.width, lm[i].y * cvs.height, 2, 2);
+            ctx.fillStyle = "rgba(56, 189, 248, 0.85)";
+            for (let i = 0; i < lm.length; i += 5) {
+              ctx.fillRect(lm[i].x * cvs.width, lm[i].y * cvs.height, 2.2, 2.2);
             }
 
             const bs = Object.fromEntries((res.faceBlendshapes?.[0]?.categories || []).map(c => [c.categoryName, c.score]));
@@ -163,35 +430,42 @@
             const baseA = asymBaseline.reduce((a, b) => a + b, 0) / (asymBaseline.length || 1);
 
             const { top, conf } = inferExpression(bs);
+            const { yaw, pitch } = extractPose(res);
             const shift = top !== baseExpr ? 0.25 : 0;
             const blinkSpike = blinkTimes.length > 28 ? 0.2 : 0;
             const incongruence = Math.min(1, Math.max(0, (asym - baseA) * 4 + shift + blinkSpike));
 
-            const row = {
-              t: Number(nowSec.toFixed(2)),
+            logs.push({
+              mode,
+              videoTime: Number(vid.currentTime.toFixed(2)),
               expression: top,
               conf: Number(conf.toFixed(2)),
               blinksPerMin: blinkTimes.length,
               asymmetry: Number(asym.toFixed(3)),
+              yaw: Number(yaw.toFixed(1)),
+              pitch: Number(pitch.toFixed(1)),
               incongruence: Number(incongruence.toFixed(2))
-            };
-            logs.push(row);
+            });
 
-            hud.innerHTML =
-              `<b>Expr:</b> ${row.expression} (${Math.round(row.conf * 100)}%) | ` +
-              `<b>Blinks/m:</b> ${row.blinksPerMin} | <b>Asym:</b> ${row.asymmetry}<br>` +
-              `<b>Incongruence (NOT lie):</b> ${row.incongruence.toFixed(2)}<br>` +
-              `<span class="warn">Baseline expr: ${baseExpr} • Heuristic cue only, not deception proof.</span>`;
+            mExpr.textContent = top;
+            mConf.textContent = `Confidence: ${Math.round(conf * 100)}%`;
+            mBlink.textContent = `${blinkTimes.length}/m`;
+            mAsym.textContent = asym.toFixed(3);
+            mBase.textContent = `Baseline: ${baseExpr}`;
+            mPose.textContent = `${yaw.toFixed(0)}° / ${pitch.toFixed(0)}°`;
+            mInc.textContent = incongruence.toFixed(2);
+            incBar.style.width = `${Math.round(incongruence * 100)}%`;
+            frameCount.textContent = `${logs.length} frames logged`;
+            statusText.textContent = mode === "live" ? "Tracking live face" : "Tracking uploaded video";
           } else {
-            hud.textContent = "No face detected yet. Center your face in good light.";
+            statusText.textContent = "No face detected in current frame.";
           }
         }
       } catch (err) {
-        hud.innerHTML = `<span class="warn">Loop error: ${err.message || err}</span>`;
-        running = false;
+        statusText.textContent = `Loop error: ${err.message || err}`;
         return;
       }
-      requestAnimationFrame(loop);
+      rafId = requestAnimationFrame(loop);
     }
   </script>
 </body>
