@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>Mobile Face Telemetry</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; }
+    .bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; background: #161b22; }
+    button { padding: 10px 14px; border: 0; border-radius: 8px; font-weight: 600; background: #2f81f7; color: #fff; }
+    button.sec { background: #30363d; }
+    .stage { position: relative; width: 100%; max-width: 640px; margin: 0 auto; }
+    video, canvas { width: 100%; display: block; transform: scaleX(-1); }
+    canvas { position: absolute; inset: 0; pointer-events: none; }
+    .hud { padding: 12px; font-size: 14px; line-height: 1.5; background: #161b22; border-top: 1px solid #30363d; }
+    .warn { color: #f0883e; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <button id="startBtn">Start Camera</button>
+    <button id="calBtn" class="sec">Calibrate Baseline</button>
+    <button id="dlBtn" class="sec">Export JSONL</button>
+  </div>
+  <div class="stage">
+    <video id="vid" playsinline muted autoplay></video>
+    <canvas id="cvs"></canvas>
+  </div>
+  <div class="hud" id="hud">Ready. Serve over HTTPS for camera access.</div>
+
+  <script type="module">
+    import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3";
+
+    const vid = document.getElementById("vid");
+    const cvs = document.getElementById("cvs");
+    const ctx = cvs.getContext("2d");
+    const hud = document.getElementById("hud");
+
+    let landmarker, stream, running = false;
+    
