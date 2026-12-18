@@ -162,19 +162,19 @@
         </div>
       </div>
       <div class="controls">
-        <button id="liveBtn" class="primary">Live Camera</button>
+        <button id="liveBtn" class="primary" type="button">Live Camera</button>
         <label class="btn" for="fileInput">Upload Video</label>
         <input id="fileInput" type="file" accept="video/*" />
-        <button id="mirrorBtn" class="active">Mirror: Auto</button>
-        <button id="calBtn">Calibrate (3s)</button>
-        <button id="dlBtn">Export JSONL</button>
-        <button id="repBtn">Export Report</button>
+        <button id="mirrorBtn" class="active" type="button">Mirror: Auto</button>
+        <button id="calBtn" type="button">Calibrate (3s)</button>
+        <button id="dlBtn" type="button">Export JSONL</button>
+        <button id="repBtn" type="button">Export Report</button>
       </div>
     </header>
 
     <div class="url-bar">
       <input id="urlInput" type="url" inputmode="url" placeholder="Paste direct .mp4 / .webm link (CORS-enabled)..." />
-      <button id="urlBtn">Load URL</button>
+      <button id="urlBtn" type="button">Load URL</button>
     </div>
 
     <div class="verdict-banner">
@@ -198,11 +198,11 @@
     </div>
 
     <nav class="tab-bar" role="tablist">
-      <button class="tab-btn active" data-tab="overview">Overview &amp; Cue</button>
-      <button class="tab-btn" data-tab="emotions">Emotions &amp; FACS</button>
-      <button class="tab-btn" data-tab="eyes">Eyes &amp; Gaze</button>
-      <button class="tab-btn" data-tab="pose">Head Pose &amp; Symmetry</button>
-      <button class="tab-btn" data-tab="all52">Micro-Cues &amp; All 52</button>
+      <button class="tab-btn active" data-tab="overview" type="button">Overview &amp; Cue</button>
+      <button class="tab-btn" data-tab="emotions" type="button">Emotions &amp; FACS</button>
+      <button class="tab-btn" data-tab="eyes" type="button">Eyes &amp; Gaze</button>
+      <button class="tab-btn" data-tab="pose" type="button">Head Pose &amp; Symmetry</button>
+      <button class="tab-btn" data-tab="all52" type="button">Micro-Cues &amp; All 52</button>
     </nav>
 
     <section id="tab-overview" class="tab-panel active">
@@ -222,9 +222,7 @@
       <div id="flagsList" class="flags"><div class="flag-item"><span>No flagged spikes yet.</span><span>—</span></div></div>
     </section>
 
-    <section id="tab-emotions" class="tab-panel">
-      <div id="emoGrid" class="grid"></div>
-    </section>
+    <section id="tab-emotions" class="tab-panel"><div id="emoGrid" class="grid"></div></section>
 
     <section id="tab-eyes" class="tab-panel">
       <div class="grid">
@@ -250,6 +248,46 @@
     </section>
   </div>
 
+  <!-- Non-module UI wiring so tabs & exports always respond -->
+  <script>
+    window.__auraState = { mirrorMode: "auto", calRequested: 0, exportJsonl: 0, exportReport: 0 };
+    const statusEl = document.getElementById("statusText");
+    window.addEventListener("error", (e) => {
+      if (statusEl) statusEl.textContent = "Script error: " + (e.message || "unknown");
+    });
+    window.addEventListener("unhandledrejection", (e) => {
+      const msg = e.reason && e.reason.message ? e.reason.message : String(e.reason || "promise error");
+      if (statusEl) statusEl.textContent = "Async error: " + msg;
+    });
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+      });
+    });
+    const mirrorBtnEl = document.getElementById("mirrorBtn");
+    mirrorBtnEl.addEventListener("click", () => {
+      const s = window.__auraState;
+      s.mirrorMode = s.mirrorMode === "auto" ? "on" : s.mirrorMode === "on" ? "off" : "auto";
+      mirrorBtnEl.textContent = "Mirror: " + s.mirrorMode[0].toUpperCase() + s.mirrorMode.slice(1);
+      if (typeof window.__auraApplyMirror === "function") window.__auraApplyMirror();
+    });
+    document.getElementById("calBtn").addEventListener("click", () => {
+      window.__auraState.calRequested++;
+      if (typeof window.__auraCalibrate === "function") window.__auraCalibrate();
+    });
+    document.getElementById("dlBtn").addEventListener("click", () => {
+      if (typeof window.__auraExportJsonl === "function") window.__auraExportJsonl();
+      else statusEl.textContent = "No frames logged yet to export.";
+    });
+    document.getElementById("repBtn").addEventListener("click", () => {
+      if (typeof window.__auraExportReport === "function") window.__auraExportReport();
+      else statusEl.textContent = "No session data yet for report.";
+    });
+  </script>
+
   <script type="module">
     import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3";
 
@@ -266,7 +304,7 @@
 
     let landmarker = null, stream = null, objectUrl = null;
     let audioCtx = null, analyser = null, audioData = null;
-    let mode = "idle", mirrorMode = "auto", rafId = null, lastVideoTime = -1, lastFlagTime = -999;
+    let mode = "idle", rafId = null, lastVideoTime = -1, lastFlagTime = -999;
     let calibrationUntil = 0;
 
     const logs = [], history = [], flags = [], blinkTimes = [], asymBaseline = [];
@@ -275,20 +313,46 @@
     let truthFrames = 0, uncertainFrames = 0, lieFrames = 0;
     let wasSpeaking = false, pauseCount = 0, lastSpeechEnd = 0;
 
-    document.querySelectorAll(".tab-btn").forEach(btn => {
-      btn.onclick = () => {
-        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-        document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
-        btn.classList.add("active");
-        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
-      };
-    });
-
     function applyMirror() {
-      const m = mirrorMode === "on" || (mirrorMode === "auto" && mode === "live");
+      const mm = window.__auraState.mirrorMode;
+      const m = mm === "on" || (mm === "auto" && mode === "live");
       vid.classList.toggle("mirrored", m);
       cvs.classList.toggle("mirrored", m);
     }
+    window.__auraApplyMirror = applyMirror;
+
+    window.__auraCalibrate = () => {
+      asymBaseline.length = 0;
+      calibrationUntil = performance.now() + 3000;
+      const last = logs.at(-1);
+      if (last) baseExpr = last.expression;
+      statusText.textContent = "Calibrating neutral baseline for 3s...";
+    };
+
+    window.__auraExportJsonl = () => {
+      const blob = new Blob([logs.map(r => JSON.stringify(r)).join("\n")], { type: "application/jsonl" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `auralens_${mode}.jsonl`;
+      a.click();
+    };
+
+    window.__auraExportReport = () => {
+      const total = Math.max(1, truthFrames + uncertainFrames + lieFrames);
+      const report = {
+        mode, frames: logs.length, baselineExpression: baseExpr,
+        peakDrift: Number(peakInc.toFixed(2)),
+        truthPct: Number(((truthFrames / total) * 100).toFixed(1)),
+        uncertainPct: Number(((uncertainFrames / total) * 100).toFixed(1)),
+        liePct: Number(((lieFrames / total) * 100).toFixed(1)),
+        audioPauses: pauseCount, flashEvents: flashEvents.slice(0, 25), flags,
+      };
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `auralens_report_${mode}.json`;
+      a.click();
+    };
 
     function inferEmotions(bs) {
       const smile = ((bs.mouthSmileLeft || 0) + (bs.mouthSmileRight || 0)) * 0.5;
@@ -345,8 +409,7 @@
       const speaking = rms > 0.045;
       if (wasSpeaking && !speaking) lastSpeechEnd = now;
       if (!wasSpeaking && speaking && lastSpeechEnd > 0 && (now - lastSpeechEnd) > 0.7) {
-        pauseCount++;
-        lastSpeechEnd = 0;
+        pauseCount++; lastSpeechEnd = 0;
       }
       wasSpeaking = speaking;
       return { state: speaking ? "Speaking" : "Quiet", rms };
@@ -419,40 +482,189 @@
       rafId = requestAnimationFrame(loop);
     }
 
-    document.getElementById("liveBtn").onclick = async () => {
+    document.getElementById("liveBtn").addEventListener("click", async () => {
       try {
-        stopSources(); await ensureModel();
-        mode = "live"; modeDot.className = "dot live";
-        vid.removeAttribute("crossorigin"); vid.controls = false; vid.muted = true; applyMirror();
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true });
-        if (stream.getAudioTracks().length) {
-          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-          const src = audioCtx.createMediaStreamSource(stream);
-          analyser = audioCtx.createAnalyser();
-          analyser.fftSize = 512;
-          audioData = new Uint8Array(analyser.frequencyBinCount);
-          src.connect(analyser);
+        stopSources();
+        await ensureModel();
+        mode = "live";
+        modeDot.className = "dot live";
+        vid.removeAttribute("crossorigin"); vid.controls = false; vid.muted = true;
+        applyMirror();
+        statusText.textContent = "Requesting camera...";
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
         }
-        vid.srcObject = stream; await vid.play();
+        if (stream.getAudioTracks().length) {
+          try {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            const src = audioCtx.createMediaStreamSource(stream);
+            analyser = audioCtx.createAnalyser();
+            analyser.fftSize = 512;
+            audioData = new Uint8Array(analyser.frequencyBinCount);
+            src.connect(analyser);
+          } catch {}
+        }
+        vid.srcObject = stream;
+        await vid.play();
         calibrationUntil = performance.now() + 3000;
         statusText.textContent = "Live camera active (3s auto-calibrating).";
         rafId = requestAnimationFrame(loop);
-      } catch (e) { statusText.textContent = `Error: ${e.message || e}`; }
-    };
+      } catch (e) {
+        statusText.textContent = `Camera error: ${e.message || e}`;
+      }
+    });
 
-    document.getElementById("fileInput").onchange = async (e) => {
+    document.getElementById("fileInput").addEventListener("change", async (e) => {
       const f = e.target.files?.[0]; if (!f) return;
       try { objectUrl = URL.createObjectURL(f); await playVideo(objectUrl, "file", `Analyzing ${f.name}`); }
       catch (err) { statusText.textContent = `Error: ${err.message || err}`; }
-    };
+    });
 
     async function loadUrl() {
       const raw = document.getElementById("urlInput").value.trim();
-      if (!raw) return;
+      if (!raw) { statusText.textContent = "Paste a direct .mp4/.webm URL first."; return; }
       try {
+        statusText.textContent = "Fetching video URL...";
         const res = await fetch(raw, { mode: "cors" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         objectUrl = URL.createObjectURL(await res.blob());
         await playVideo(objectUrl, "url", "Analyzing URL video");
       } catch {
-        try { await playVideo
+        try { await playVideo(raw, "url", "Streaming URL video"); }
+        catch (e2) { statusText.textContent = `URL blocked (CORS/non-direct link): ${e2.message}`; }
+      }
+    }
+    document.getElementById("urlBtn").addEventListener("click", loadUrl);
+
+    function loop() {
+      if (mode === "idle") return;
+      try {
+        if (vid.readyState >= 2 && vid.currentTime !== lastVideoTime) {
+          lastVideoTime = vid.currentTime;
+          if (cvs.width !== vid.videoWidth || cvs.height !== vid.videoHeight) {
+            cvs.width = vid.videoWidth || 640; cvs.height = vid.videoHeight || 480;
+          }
+          const res = landmarker.detectForVideo(vid, performance.now());
+          ctx.clearRect(0, 0, cvs.width, cvs.height);
+          const cats = res.faceBlendshapes?.[0]?.categories || [];
+
+          const flashedNames = new Set();
+          for (const c of cats) {
+            const name = c.categoryName;
+            const prev = prevBs[name] ?? c.score;
+            const smooth = (smoothedBs[name] ?? c.score) * 0.65 + c.score * 0.35;
+            if (Math.abs(c.score - prev) >= 0.25) {
+              flashedNames.add(name);
+              flashEvents.unshift({ t: Number(vid.currentTime.toFixed(2)), name, delta: Number((c.score - prev).toFixed(2)) });
+              if (flashEvents.length > 40) flashEvents.pop();
+            }
+            prevBs[name] = c.score;
+            smoothedBs[name] = smooth;
+          }
+          const bs = smoothedBs;
+
+          if (res.faceLandmarks?.[0]) {
+            const lm = res.faceLandmarks[0];
+            ctx.fillStyle = "rgba(56,189,248,0.85)";
+            for (let i = 0; i < lm.length; i += 5) ctx.fillRect(lm[i].x * cvs.width, lm[i].y * cvs.height, 2.2, 2.2);
+
+            const blinkL = bs.eyeBlinkLeft || 0, blinkR = bs.eyeBlinkRight || 0;
+            const blinkScore = (blinkL + blinkR) * 0.5;
+            const nowSec = performance.now() / 1000;
+            if (blinkScore > 0.55 && !eyeClosed) { eyeClosed = true; blinkTimes.push(nowSec); }
+            else if (blinkScore < 0.25) eyeClosed = false;
+            while (blinkTimes.length && nowSec - blinkTimes[0] > 60) blinkTimes.shift();
+
+            const aBrow = Math.abs((bs.browDownLeft || 0) - (bs.browDownRight || 0));
+            const aMouth = Math.abs((bs.mouthSmileLeft || 0) - (bs.mouthSmileRight || 0));
+            const asym = (aBrow + aMouth + Math.abs((bs.eyeSquintLeft || 0) - (bs.eyeSquintRight || 0))) / 3;
+            if (asymBaseline.length < 60 || performance.now() < calibrationUntil) asymBaseline.push(asym);
+            const baseA = asymBaseline.reduce((a, b) => a + b, 0) / (asymBaseline.length || 1);
+
+            const { top, conf, map } = inferEmotions(bs);
+            const { yaw, pitch } = extractPose(res);
+            const qual = computeQuality(lm, yaw, pitch);
+            const audio = sampleAudio();
+
+            const inc = Math.min(1, Math.max(0, (asym - baseA) * 4 + (top !== baseExpr ? 0.25 : 0) + (blinkTimes.length > 28 ? 0.2 : 0)));
+            const verdict = inc >= 0.58 ? "LIE (HIGH DRIFT)" : inc >= 0.30 ? "UNCERTAIN" : "TRUTH (BASELINE)";
+
+            if (inc >= 0.58) lieFrames++; else if (inc >= 0.30) uncertainFrames++; else truthFrames++;
+            if (inc > peakInc) peakInc = inc;
+
+            logs.push({
+              t: Number(vid.currentTime.toFixed(2)), expression: top, conf: Number(conf.toFixed(2)),
+              blinks: blinkTimes.length, asym: Number(asym.toFixed(3)), yaw: Number(yaw.toFixed(1)),
+              pitch: Number(pitch.toFixed(1)), inc: Number(inc.toFixed(2)), verdict,
+              quality: Number(qual.q.toFixed(2)), audioRms: Number(audio.rms.toFixed(3)), pauses: pauseCount
+            });
+            history.push(inc); if (history.length > 180) history.shift();
+
+            verdictText.textContent = verdict;
+            verdictText.className = "verdict " + (inc >= 0.58 ? "lie" : inc >= 0.30 ? "uncertain" : "truth");
+            verdictMeta.textContent = `Drift score: ${inc.toFixed(2)} • Baseline: ${baseExpr} • Heuristic threshold`;
+
+            document.getElementById("mExpr").textContent = top;
+            document.getElementById("mConf").textContent = `Conf: ${Math.round(conf * 100)}%`;
+            document.getElementById("mBlink").textContent = `${blinkTimes.length}/m`;
+            document.getElementById("mAsym").textContent = asym.toFixed(3);
+            document.getElementById("mBase").textContent = `Base: ${baseExpr}`;
+            document.getElementById("mAudio").textContent = audio.state;
+            document.getElementById("mPause").textContent = `Pauses: ${pauseCount}`;
+            document.getElementById("mInc").textContent = inc.toFixed(2);
+            document.getElementById("incBar").style.width = `${Math.round(inc * 100)}%`;
+            qualityText.textContent = `Quality: ${qual.label}`;
+            frameCount.textContent = `${logs.length} frames logged`;
+
+            const total = Math.max(1, truthFrames + uncertainFrames + lieFrames);
+            document.getElementById("sessionSummary").textContent =
+              `Session stats: ${(truthFrames/total*100).toFixed(0)}% TRUTH • ${(uncertainFrames/total*100).toFixed(0)}% UNCERTAIN • ${(lieFrames/total*100).toFixed(0)}% LIE • Peak drift: ${peakInc.toFixed(2)}`;
+
+            document.getElementById("emoGrid").innerHTML = Object.entries(map).map(([k, v]) =>
+              `<div class="metric"><div class="k">${k}</div><div class="v">${Math.round(v * 100)}%</div></div>`
+            ).join("");
+
+            const gazeDrift = ((Math.abs((bs.eyeLookOutLeft || 0) - (bs.eyeLookInLeft || 0)) + Math.abs((bs.eyeLookOutRight || 0) - (bs.eyeLookInRight || 0))) * 0.5).toFixed(2);
+            document.getElementById("eyeL").textContent = blinkL.toFixed(2);
+            document.getElementById("eyeR").textContent = blinkR.toFixed(2);
+            document.getElementById("eyeSq").textContent = (((bs.eyeSquintLeft || 0) + (bs.eyeSquintRight || 0)) * 0.5).toFixed(2);
+            document.getElementById("eyeLook").textContent = gazeDrift;
+
+            document.getElementById("pYaw").textContent = `${yaw.toFixed(1)}°`;
+            document.getElementById("pPitch").textContent = `${pitch.toFixed(1)}°`;
+            document.getElementById("aBrow").textContent = aBrow.toFixed(3);
+            document.getElementById("aMouth").textContent = aMouth.toFixed(3);
+
+            if (flashEvents.length) {
+              const latest = flashEvents[0];
+              document.getElementById("flashSummary").textContent =
+                `Latest micro-flash: ${latest.name} (${latest.delta >= 0 ? "+" : ""}${latest.delta}) @ ${latest.t}s • ${flashEvents.length} recent jumps`;
+            }
+            document.getElementById("bs52List").innerHTML = cats.map(c => {
+              const s = bs[c.categoryName] ?? c.score;
+              const isFlash = flashedNames.has(c.categoryName);
+              return `<div class="bs-row ${isFlash ? "flash" : ""}"><span>${c.categoryName}</span><div class="bs-track"><div class="bs-fill" style="width:${Math.round(s * 100)}%"></div></div><span>${s.toFixed(2)}</span></div>`;
+            }).join("");
+
+            if (inc >= 0.58 && vid.currentTime - lastFlagTime >= 1.5) {
+              lastFlagTime = vid.currentTime;
+              flags.unshift({ t: `${vid.currentTime.toFixed(1)}s`, v: verdict, s: inc.toFixed(2) });
+              if (flags.length > 8) flags.pop();
+              document.getElementById("flagsList").innerHTML = flags.map(f =>
+                `<div class="flag-item"><span><strong>${f.v}</strong> @ ${f.t}</span><span>Score ${f.s}</span></div>`
+              ).join("");
+            }
+            drawChart();
+          }
+        }
+      } catch (err) {
+        statusText.textContent = `Loop error: ${err.message || err}`;
+        return;
+      }
+      rafId = requestAnimationFrame(loop);
+    }
+  </script>
+</body>
+</html>
