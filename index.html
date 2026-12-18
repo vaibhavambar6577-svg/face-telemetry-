@@ -30,7 +30,7 @@
         var(--bg);
     }
     .app { max-width: 1080px; margin: 0 auto; padding: 14px; display: grid; gap: 12px; }
-    header, .url-bar, .stage-card, .tab-bar, .tab-panel {
+    header, .stage-card, .tab-bar, .tab-panel {
       border-radius: 16px; background: var(--panel); border: 1px solid var(--border); backdrop-filter: blur(14px);
     }
     header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; }
@@ -40,12 +40,7 @@
     .dot.file { background: var(--accent); box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.22); }
     h1 { margin: 0; font-size: 16px; }
     .sub { font-size: 12px; color: var(--muted); }
-    .controls, .url-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .url-bar { padding: 10px 14px; }
-    .url-bar input {
-      flex: 1 1 260px; min-width: 0; padding: 9px 12px; border-radius: 11px;
-      border: 1px solid var(--border); background: rgba(5, 7, 12, 0.75); color: var(--text); font-size: 13px;
-    }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     button, label.btn {
       appearance: none; border: 1px solid var(--border); border-radius: 11px;
       padding: 9px 13px; font-size: 13px; font-weight: 600; color: var(--text);
@@ -104,7 +99,7 @@
         <span id="modeDot" class="dot"></span>
         <div>
           <h1>AuraLens Studio</h1>
-          <div class="sub">5-tab facial telemetry + audio cues • Live, Upload, or CORS URL</div>
+          <div class="sub">5-tab facial telemetry + audio cues • Live &amp; Upload Video</div>
         </div>
       </div>
       <div class="controls">
@@ -118,11 +113,6 @@
       </div>
     </header>
 
-    <div class="url-bar">
-      <input id="urlInput" type="url" inputmode="url" placeholder="Paste direct .mp4 / .webm link (CORS-enabled)..." />
-      <button id="urlBtn" type="button">Load URL</button>
-    </div>
-
     <div class="verdict-banner">
       <div>
         <div class="sub">OUTPUT CLASSIFICATION</div>
@@ -133,7 +123,7 @@
 
     <div class="stage-card">
       <div class="stage">
-        <video id="vid" playsinline controls muted></video>
+        <video id="vid" playsinline controls muted preload="auto"></video>
         <canvas id="cvs" class="overlay"></canvas>
       </div>
       <div class="status-strip">
@@ -384,4 +374,15 @@
     async function ensureModel() {
       if (landmarker) return;
       const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
-      const url = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/f
+      const url = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+      for (const delegate of ["GPU", "CPU"]) {
+        try {
+          statusText.textContent = `Loading MediaPipe (${delegate})...`;
+          landmarker = await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: url, delegate },
+            runningMode: "VIDEO", outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true, numFaces: 1
+          });
+          return;
+        } catch {}
+      }
+      thro
