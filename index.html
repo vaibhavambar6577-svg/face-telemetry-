@@ -79,33 +79,48 @@
       const vision = await FilesetResolver.forVisionTasks(
         "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
       );
-      landmarker = await FaceLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
-          delegate: "GPU"
-        },
-        runningMode: "VIDEO",
-        outputFaceBlendshapes: true,
-        outputFacialTransformationMatrixes: true,
-        numFaces: 1
-      });
+      const modelUrl =
+        "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+
+      for (const delegate of ["GPU", "CPU"]) {
+        try {
+          hud.textContent = `Loading MediaPipe model (${delegate})...`;
+          landmarker = await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: modelUrl, delegate },
+            runningMode: "VIDEO",
+            outputFaceBlendshapes: true,
+            outputFacialTransformationMatrixes: true,
+            numFaces: 1
+          });
+          return;
+        } catch (err) {
+          console.warn(`${delegate} failed:`, err);
+        }
+      }
+      throw new Error("Could not initialize FaceLandmarker on GPU or CPU.");
     }
 
     document.getElementById("startBtn").onclick = async () => {
-      if (!landmarker) {
-        hud.textContent = "Loading MediaPipe model...";
-        await init();
+      try {
+        if (!landmarker) {
+          hud.textContent = "Loading MediaPipe model...";
+          await init();
+        }
+        hud.textContent = "Starting camera...";
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+        vid.srcObject = stream;
+        await vid.play();
+        cvs.width = vid.videoWidth || 640;
+        cvs.height = vid.videoHeight || 480;
+        running = true;
+        hud.textContent = "Camera live. Looking for a face...";
+        requestAnimationFrame(loop);
+      } catch (err) {
+        hud.innerHTML = `<span class="warn">Error: ${err.message || err}</span>`;
       }
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false
-      });
-      vid.srcObject = stream;
-      await vid.play();
-      cvs.width = vid.videoWidth || 640;
-      cvs.height = vid.videoHeight || 480;
-      running = true;
-      requestAnimationFrame(loop);
     };
 
     document.getElementById("calBtn").onclick = () => {
@@ -122,49 +137,59 @@
       a.click();
     };
 
-    function loop(nowMs) {
+    function loop() {
       if (!running) return;
-      const res = landmarker.detectForVideo(vid, nowMs);
-      ctx.clearRect(0, 0, cvs.width, cvs.height);
+      try {
+        if (vid.readyState >= 2) {
+          const res = landmarker.detectForVideo(vid, performance.now());
+          ctx.clearRect(0, 0, cvs.width, cvs.height);
 
-      if (res.faceLandmarks?.[0]) {
-        const lm = res.faceLandmarks[0];
-        ctx.fillStyle = "#58a6ff";
-        for (let i = 0; i < lm.length; i += 6) {
-          ctx.fillRect(lm[i].x * cvs.width, lm[i].y * cvs.height, 2, 2);
+          if (res.faceLandmarks?.[0]) {
+            const lm = res.faceLandmarks[0];
+            ctx.fillStyle = "#58a6ff";
+            for (let i = 0; i < lm.length; i += 6) {
+              ctx.fillRect(lm[i].x * cvs.width, lm[i].y * cvs.height, 2, 2);
+            }
+
+            const bs = Object.fromEntries((res.faceBlendshapes?.[0]?.categories || []).map(c => [c.categoryName, c.score]));
+            const blinkScore = ((bs.eyeBlinkLeft || 0) + (bs.eyeBlinkRight || 0)) * 0.5;
+            const nowSec = performance.now() / 1000;
+            if (blinkScore > 0.55 && !eyeClosed) { eyeClosed = true; blinkTimes.push(nowSec); }
+            else if (blinkScore < 0.25) { eyeClosed = false; }
+            while (blinkTimes.length && nowSec - blinkTimes[0] > 60) blinkTimes.shift();
+
+            const asym = computeAsymmetry(bs);
+            if (asymBaseline.length < 60) asymBaseline.push(asym);
+            const baseA = asymBaseline.reduce((a, b) => a + b, 0) / (asymBaseline.length || 1);
+
+            const { top, conf } = inferExpression(bs);
+            const shift = top !== baseExpr ? 0.25 : 0;
+            const blinkSpike = blinkTimes.length > 28 ? 0.2 : 0;
+            const incongruence = Math.min(1, Math.max(0, (asym - baseA) * 4 + shift + blinkSpike));
+
+            const row = {
+              t: Number(nowSec.toFixed(2)),
+              expression: top,
+              conf: Number(conf.toFixed(2)),
+              blinksPerMin: blinkTimes.length,
+              asymmetry: Number(asym.toFixed(3)),
+              incongruence: Number(incongruence.toFixed(2))
+            };
+            logs.push(row);
+
+            hud.innerHTML =
+              `<b>Expr:</b> ${row.expression} (${Math.round(row.conf * 100)}%) | ` +
+              `<b>Blinks/m:</b> ${row.blinksPerMin} | <b>Asym:</b> ${row.asymmetry}<br>` +
+              `<b>Incongruence (NOT lie):</b> ${row.incongruence.toFixed(2)}<br>` +
+              `<span class="warn">Baseline expr: ${baseExpr} • Heuristic cue only, not deception proof.</span>`;
+          } else {
+            hud.textContent = "No face detected yet. Center your face in good light.";
+          }
         }
-
-        const bs = Object.fromEntries((res.faceBlendshapes?.[0]?.categories || []).map(c => [c.categoryName, c.score]));
-        const blinkScore = ((bs.eyeBlinkLeft || 0) + (bs.eyeBlinkRight || 0)) * 0.5;
-        const nowSec = performance.now() / 1000;
-        if (blinkScore > 0.55 && !eyeClosed) { eyeClosed = true; blinkTimes.push(nowSec); }
-        else if (blinkScore < 0.25) { eyeClosed = false; }
-        while (blinkTimes.length && nowSec - blinkTimes[0] > 60) blinkTimes.shift();
-
-        const asym = computeAsymmetry(bs);
-        if (asymBaseline.length < 60) asymBaseline.push(asym);
-        const baseA = asymBaseline.reduce((a, b) => a + b, 0) / (asymBaseline.length || 1);
-
-        const { top, conf } = inferExpression(bs);
-        const shift = top !== baseExpr ? 0.25 : 0;
-        const blinkSpike = blinkTimes.length > 28 ? 0.2 : 0;
-        const incongruence = Math.min(1, Math.max(0, (asym - baseA) * 4 + shift + blinkSpike));
-
-        const row = {
-          t: Number(nowSec.toFixed(2)),
-          expression: top,
-          conf: Number(conf.toFixed(2)),
-          blinksPerMin: blinkTimes.length,
-          asymmetry: Number(asym.toFixed(3)),
-          incongruence: Number(incongruence.toFixed(2))
-        };
-        logs.push(row);
-
-        hud.innerHTML =
-          `<b>Expr:</b> ${row.expression} (${Math.round(row.conf * 100)}%) | ` +
-          `<b>Blinks/m:</b> ${row.blinksPerMin} | <b>Asym:</b> ${row.asymmetry}<br>` +
-          `<b>Incongruence (NOT lie):</b> ${row.incongruence.toFixed(2)}<br>` +
-          `<span class="warn">Baseline expr: ${baseExpr} • Heuristic cue only, not deception proof.</span>`;
+      } catch (err) {
+        hud.innerHTML = `<span class="warn">Loop error: ${err.message || err}</span>`;
+        running = false;
+        return;
       }
       requestAnimationFrame(loop);
     }
