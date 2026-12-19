@@ -416,4 +416,105 @@
 
     function extractPose(res) {
       const m = res.facialTransformationMatrixes?.[0]?.data;
-      if (!m || m.length < 16) retu
+      if (!m || m.length < 16) return { yaw: 0, pitch: 0 };
+      return {
+        pitch: Math.asin(Math.max(-1, Math.min(1, -m[8]))) * (180 / Math.PI),
+        yaw: Math.atan2(m[4], m[0]) * (180 / Math.PI),
+      };
+    }
+
+    function computeQuality(lm, yaw, pitch) {
+      let minX = 1, maxX = 0, minY = 1, maxY = 0;
+      for (const p of lm) {
+        if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+      }
+      const area = (maxX - minX) * (maxY - minY);
+      const penalty = Math.min(0.5, (Math.abs(yaw) + Math.abs(pitch)) / 140);
+      const q = Math.max(0, Math.min(1, Math.min(1, area / 0.14) * (1 - penalty)));
+      return { q, label: q >= 0.65 ? "Good" : q >= 0.35 ? "Fair" : "Low" };
+    }
+
+    function drawChart() {
+      const w = chart.width, h = chart.height;
+      cctx.clearRect(0, 0, w, h);
+      cctx.strokeStyle = "rgba(148,163,184,0.16)";
+      for (const r of [0.30, 0.58]) {
+        const y = h - (r * (h - 14) + 7);
+        cctx.beginPath(); cctx.moveTo(0, y); cctx.lineTo(w, y); cctx.stroke();
+      }
+      if (history.length < 2) return;
+      cctx.strokeStyle = "#38bdf8"; cctx.lineWidth = 2.2; cctx.beginPath();
+      history.forEach((v, i) => {
+        const x = (i / (history.length - 1)) * (w - 8) + 4;
+        const y = h - (v * (h - 14) + 7);
+        i === 0 ? cctx.moveTo(x, y) : cctx.lineTo(x, y);
+      });
+      cctx.stroke();
+    }
+
+    function loop() {
+      if (state.mode === "idle") return;
+      try {
+        if (state.landmarker && vid.readyState >= 2 && vid.currentTime !== state.lastTime) {
+          state.lastTime = vid.currentTime;
+          if (cvs.width !== vid.videoWidth || cvs.height !== vid.videoHeight) {
+            cvs.width = vid.videoWidth || 640; cvs.height = vid.videoHeight || 480;
+          }
+          const res = state.landmarker.detectForVideo(vid, performance.now());
+          ctx.clearRect(0, 0, cvs.width, cvs.height);
+          const cats = res.faceBlendshapes?.[0]?.categories || [];
+          const flashed = new Set();
+          for (const c of cats) {
+            const name = c.categoryName, prev = prevBs[name] ?? c.score;
+            const smooth = (smoothedBs[name] ?? c.score) * 0.65 + c.score * 0.35;
+            if (Math.abs(c.score - prev) >= 0.25) {
+              flashed.add(name);
+              flashEvents.unshift({ t: Number(vid.currentTime.toFixed(2)), name, delta: Number((c.score - prev).toFixed(2)) });
+              if (flashEvents.length > 40) flashEvents.pop();
+            }
+            prevBs[name] = c.score; smoothedBs[name] = smooth;
+          }
+          if (res.faceLandmarks?.[0]) {
+            const lm = res.faceLandmarks[0];
+            ctx.fillStyle = "rgba(56,189,248,0.85)";
+            for (let i = 0; i < lm.length; i += 5) ctx.fillRect(lm[i].x * cvs.width, lm[i].y * cvs.height, 2.2, 2.2);
+
+            const blinkL = smoothedBs.eyeBlinkLeft || 0, blinkR = smoothedBs.eyeBlinkRight || 0;
+            const nowSec = performance.now() / 1000;
+            if ((blinkL + blinkR) * 0.5 > 0.55 && !state.eyeClosed) { state.eyeClosed = true; blinkTimes.push(nowSec); }
+            else if ((blinkL + blinkR) * 0.5 < 0.25) state.eyeClosed = false;
+            while (blinkTimes.length && nowSec - blinkTimes[0] > 60) blinkTimes.shift();
+
+            const aBrow = Math.abs((smoothedBs.browDownLeft || 0) - (smoothedBs.browDownRight || 0));
+            const aMouth = Math.abs((smoothedBs.mouthSmileLeft || 0) - (smoothedBs.mouthSmileRight || 0));
+            const asym = (aBrow + aMouth + Math.abs((smoothedBs.eyeSquintLeft || 0) - (smoothedBs.eyeSquintRight || 0))) / 3;
+            if (asymBase.length < 60 || performance.now() < state.calUntil) asymBase.push(asym);
+            const baseA = asymBase.reduce((a, b) => a + b, 0) / (asymBase.length || 1);
+
+            const { top, conf, map } = inferEmotions(smoothedBs);
+            const { yaw, pitch } = extractPose(res);
+            const qual = computeQuality(lm, yaw, pitch);
+            const inc = Math.min(1, Math.max(0, (asym - baseA) * 4 + (top !== state.baseExpr ? 0.25 : 0) + (blinkTimes.length > 28 ? 0.2 : 0)));
+            const verdict = inc >= 0.58 ? "LIE (HIGH DRIFT)" : inc >= 0.30 ? "UNCERTAIN" : "TRUTH (BASELINE)";
+
+            if (inc >= 0.58) state.lie++; else if (inc >= 0.30) state.uncertain++; else state.truth++;
+            if (inc > state.peakInc) state.peakInc = inc;
+            logs.push({ t: Number(vid.currentTime.toFixed(2)), expression: top, conf: Number(conf.toFixed(2)), blinks: blinkTimes.length, asym: Number(asym.toFixed(3)), yaw: Number(yaw.toFixed(1)), pitch: Number(pitch.toFixed(1)), inc: Number(inc.toFixed(2)), verdict });
+            history.push(inc); if (history.length > 180) history.shift();
+
+            $("verdictText").textContent = verdict;
+            $("verdictText").className = "verdict " + (inc >= 0.58 ? "lie" : inc >= 0.30 ? "uncertain" : "truth");
+            $("verdictMeta").textContent = `Drift score: ${inc.toFixed(2)} • Baseline: ${state.baseExpr}`;
+            $("mExpr").textContent = top; $("mConf").textContent = `Conf: ${Math.round(conf * 100)}%`;
+            $("mBlink").textContent = `${blinkTimes.length}/m`; $("mAsym").textContent = asym.toFixed(3);
+            $("mBase").textContent = `Base: ${state.baseExpr}`; $("mInc").textContent = inc.toFixed(2);
+            $("incBar").style.width = `${Math.round(inc * 100)}%`;
+            $("qualityText").textContent = `Quality: ${qual.label}`;
+            $("frameCount").textContent = `${logs.length} frames logged`;
+
+            const total = Math.max(1, state.truth + state.uncertain + state.lie);
+            $("sessionSummary").textContent = `Session stats: ${(state.truth/total*100).toFixed(0)}% TRUTH • ${(state.uncertain/total*100).toFixed(0)}% UNCERTAIN • ${(state.lie/total*100).toFixed(0)}% LIE • Peak drift: ${state.peakInc.toFixed(2)}`;
+            $("emoGrid").innerHTML = Object.entries(map).map(([k, v]) => `<div class="metric"><div class="k">${k}</div><div class="v">${Math.round(v * 100)}%</div></div>`).join("");
+
+            const gaze = ((Math.abs((smoothedBs.eyeLookOutLeft || 0) - (smoothedBs.eyeLookInLeft || 0)) + Math.abs((smoothedBs.eyeLookOutRight || 0) - (smoothedBs.eyeLookInRight || 0))) *
