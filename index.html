@@ -8,31 +8,56 @@
     body { margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: #0b0f19; color: #f1f5f9; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
     button, label { padding: 10px 14px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #fff; font-weight: 600; cursor: pointer; }
+    button.active { border-color: #38bdf8; color: #38bdf8; }
     input[type=file] { display: none; }
-    .box { position: relative; width: 100%; max-width: 720px; background: #000; border-radius: 10px; overflow: hidden; }
+    .panel { display: none; max-width: 720px; }
+    .panel.active { display: block; }
+    .box { position: relative; width: 100%; background: #000; border-radius: 10px; overflow: hidden; }
     video, canvas { display: block; width: 100%; height: auto; }
     canvas { position: absolute; inset: 0; pointer-events: none; }
+    .mirror { transform: scaleX(-1); }
     #verdict { font-size: 20px; font-weight: 800; margin: 10px 0 4px; }
     #status { font-size: 13px; color: #94a3b8; margin-bottom: 10px; }
-    #out { font-size: 13px; white-space: pre-wrap; background: #111827; padding: 10px; border-radius: 8px; max-width: 720px; }
+    #out { font-size: 13px; white-space: pre-wrap; background: #111827; padding: 10px; border-radius: 8px; margin-top: 10px; }
+    .report-card { background: #111827; border: 1px solid #334155; border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+    .report-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .report-json { font-size: 12px; white-space: pre-wrap; color: #cbd5e1; margin: 0; max-height: 220px; overflow: auto; }
   </style>
 </head>
 <body>
   <div class="row">
-    <button id="camBtn" type="button">Live Camera</button>
-    <label for="fileInput">Upload Video</label>
-    <input id="fileInput" type="file" accept="video/*" />
+    <button id="tabLiveBtn" class="active" type="button">Live / Video</button>
+    <button id="tabReportsBtn" type="button">Reports (<span id="repCount">0</span>)</button>
   </div>
 
-  <div id="verdict">STANDBY</div>
-  <div id="status">Ready.</div>
+  <div id="panelLive" class="panel active">
+    <div class="row">
+      <button id="camBtn" type="button">Live Camera</button>
+      <button id="flipBtn" type="button">Flip: Front</button>
+      <label for="fileInput">Upload Video</label>
+      <input id="fileInput" type="file" accept="video/*" />
+      <button id="calBtn" type="button">Calibrate</button>
+      <button id="saveRepBtn" type="button">Save Report</button>
+    </div>
 
-  <div class="box">
-    <video id="vid" playsinline controls muted></video>
-    <canvas id="cvs"></canvas>
+    <div id="verdict">STANDBY</div>
+    <div id="status">Ready.</div>
+
+    <div class="box">
+      <video id="vid" playsinline controls muted></video>
+      <canvas id="cvs"></canvas>
+    </div>
+
+    <pre id="out">Emotions &amp; landmarks will appear here.</pre>
   </div>
 
-  <pre id="out">Emotions &amp; landmarks will appear here.</pre>
+  <div id="panelReports" class="panel">
+    <div class="row">
+      <button id="dlAllBtn" type="button">Download All (.jsonl)</button>
+      <button id="clearRepBtn" type="button">Clear Reports</button>
+    </div>
+    <div id="reportsList">No reports saved yet.</div>
+  </div>
 
   <script type="module">
     import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3";
@@ -43,20 +68,145 @@
     const statusEl = document.getElementById("status");
     const verdictEl = document.getElementById("verdict");
     const outEl = document.getElementById("out");
+    const flipBtn = document.getElementById("flipBtn");
+    const repCountEl = document.getElementById("repCount");
+    const reportsListEl = document.getElementById("reportsList");
 
     let landmarker = null;
     let stream = null;
     let blobUrl = null;
+    let mode = "idle"; // "live" | "file" | "idle"
+    let sourceLabel = "none";
+    let facingMode = "user"; // "user" | "environment"
+    let rafId = null;
     let lastTime = -1;
     let baselineAsym = null;
+    let latestTelemetry = null;
+    let sessionFrames = [];
+    const reports = [];
 
     const setStatus = (m) => { statusEl.textContent = m; };
 
+    function setTab(which) {
+      const isLive = which === "live";
+      document.getElementById("tabLiveBtn").classList.toggle("active", isLive);
+      document.getElementById("tabReportsBtn").classList.toggle("active", !isLive);
+      document.getElementById("panelLive").classList.toggle("active", isLive);
+      document.getElementById("panelReports").classList.toggle("active", !isLive);
+      if (!isLive) renderReports();
+    }
+
+    document.getElementById("tabLiveBtn").addEventListener("click", () => setTab("live"));
+    document.getElementById("tabReportsBtn").addEventListener("click", () => setTab("reports"));
+
+    function applyMirror() {
+      const mirror = mode === "live" && facingMode === "user";
+      vid.classList.toggle("mirror", mirror);
+      cvs.classList.toggle("mirror", mirror);
+    }
+
     function stopMedia() {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
       if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
       if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
       lastTime = -1;
     }
+
+    function triggerDownload(content, filename, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function buildReport() {
+      const count = sessionFrames.length;
+      const avg = (key) => count ? Number((sessionFrames.reduce((s, r) => s + r[key], 0) / count).toFixed(3)) : 0;
+      const peakDrift = count ? Math.max(...sessionFrames.map((r) => r.drift)) : 0;
+      const verdictCounts = { TRUTH: 0, UNCERTAIN: 0, LIE: 0 };
+      for (const f of sessionFrames) {
+        if (f.verdict.startsWith("LIE")) verdictCounts.LIE++;
+        else if (f.verdict.startsWith("UNCERTAIN")) verdictCounts.UNCERTAIN++;
+        else verdictCounts.TRUTH++;
+      }
+      return {
+        id: "rep_" + Date.now(),
+        createdAt: new Date().toISOString(),
+        mode,
+        source: sourceLabel,
+        facingMode: mode === "live" ? facingMode : null,
+        framesAnalyzed: count,
+        verdictCounts,
+        avgDrift: avg("drift"),
+        peakDrift: Number(peakDrift.toFixed(3)),
+        avgBlink: avg("blink"),
+        latest: latestTelemetry,
+      };
+    }
+
+    function saveCurrentReport(reason = "manual") {
+      if (!sessionFrames.length && !latestTelemetry) {
+        setStatus("Nothing to save yet.");
+        return;
+      }
+      const rep = { ...buildReport(), reason };
+      reports.unshift(rep);
+      repCountEl.textContent = String(reports.length);
+      renderReports();
+      setStatus(`Saved report (${rep.framesAnalyzed} frames).`);
+    }
+
+    function renderReports() {
+      repCountEl.textContent = String(reports.length);
+      if (!reports.length) {
+        reportsListEl.textContent = "No reports saved yet.";
+        return;
+      }
+      reportsListEl.innerHTML = "";
+      reports.forEach((rep, idx) => {
+        const card = document.createElement("div");
+        card.className = "report-card";
+
+        const head = document.createElement("div");
+        head.className = "report-head";
+        const title = document.createElement("strong");
+        title.textContent = `${rep.source} • ${rep.latest ? rep.latest.verdict : "STANDBY"} (${rep.framesAnalyzed} frames)`;
+
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.textContent = "Download JSON";
+        dlBtn.addEventListener("click", () => {
+          triggerDownload(JSON.stringify(rep, null, 2), `${rep.id}.json`, "application/json");
+        });
+
+        head.append(title, dlBtn);
+
+        const pre = document.createElement("pre");
+        pre.className = "report-json";
+        pre.textContent = JSON.stringify(rep, null, 2);
+
+        card.append(head, pre);
+        reportsListEl.appendChild(card);
+      });
+    }
+
+    document.getElementById("saveRepBtn").addEventListener("click", () => saveCurrentReport("manual"));
+    document.getElementById("dlAllBtn").addEventListener("click", () => {
+      if (!reports.length) return;
+      triggerDownload(reports.map((r) => JSON.stringify(r)).join("\n"), "auralens_reports.jsonl", "application/jsonl");
+    });
+    document.getElementById("clearRepBtn").addEventListener("click", () => {
+      reports.length = 0;
+      renderReports();
+    });
+
+    document.getElementById("calBtn").addEventListener("click", () => {
+      baselineAsym = null;
+      setStatus("Baseline reset — hold neutral face.");
+    });
 
     async function getModel() {
       if (landmarker) return landmarker;
@@ -101,8 +251,8 @@
     }
 
     async function loop() {
-      if (!landmarker) return;
-      if (vid.readyState >= 2 && vid.currentTime !== lastTime) {
+      if (mode === "idle") return;
+      if (landmarker && vid.readyState >= 2 && vid.currentTime !== lastTime) {
         lastTime = vid.currentTime;
         if (cvs.width !== vid.videoWidth || cvs.height !== vid.videoHeight) {
           cvs.width = vid.videoWidth || 640;
@@ -126,10 +276,23 @@
           ) * 0.5;
           if (baselineAsym === null) baselineAsym = asym;
           const drift = Math.min(1, Math.max(0, Math.abs(asym - baselineAsym) * 5 + (bs.browInnerUp || 0) * 0.3));
-
-          verdictEl.textContent = drift >= 0.58 ? "LIE (HIGH DRIFT)" : drift >= 0.30 ? "UNCERTAIN" : "TRUTH";
+          const verdict = drift >= 0.58 ? "LIE (HIGH DRIFT)" : drift >= 0.30 ? "UNCERTAIN" : "TRUTH";
           const emo = emotionsFrom(bs);
-          const blink = (((bs.eyeBlinkLeft || 0) + (bs.eyeBlinkRight || 0)) * 0.5).toFixed(2);
+          const blink = Number((((bs.eyeBlinkLeft || 0) + (bs.eyeBlinkRight || 0)) * 0.5).toFixed(2));
+
+          verdictEl.textContent = verdict;
+          latestTelemetry = {
+            t: Number(vid.currentTime.toFixed(2)),
+            verdict,
+            topEmotion: emo.top,
+            confidence: Number(emo.conf.toFixed(2)),
+            blink,
+            drift: Number(drift.toFixed(2)),
+            emotions: Object.fromEntries(Object.entries(emo.scores).map(([k, v]) => [k, Number(v.toFixed(2))])),
+          };
+          sessionFrames.push(latestTelemetry);
+          if (sessionFrames.length > 1800) sessionFrames.shift();
+
           outEl.textContent =
             `Top Emotion: ${emo.top} (${Math.round(emo.conf * 100)}%) | Blink: ${blink} | Drift: ${drift.toFixed(2)}\n` +
             Object.entries(emo.scores).map(([k, v]) => `${k}: ${Math.round(v * 100)}%`).join("  ");
@@ -137,17 +300,65 @@
           setStatus("No face in frame.");
         }
       }
-      requestAnimationFrame(loop);
+      rafId = requestAnimationFrame(loop);
     }
+
+    async function startCamera() {
+      stopMedia();
+      if (sessionFrames.length) saveCurrentReport("source_switch");
+      sessionFrames = [];
+      latestTelemetry = null;
+      baselineAsym = null;
+      mode = "live";
+      sourceLabel = `camera_${facingMode}`;
+      vid.src = "";
+      vid.controls = false;
+      vid.muted = true;
+      applyMirror();
+      setStatus(`Opening ${facingMode === "user" ? "front" : "back"} camera...`);
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facingMode } },
+          audio: false,
+        });
+        vid.srcObject = stream;
+        await vid.play();
+        await getModel();
+        setStatus(`Live ${facingMode === "user" ? "front" : "back"} camera analyzing.`);
+        rafId = requestAnimationFrame(loop);
+      } catch (err) {
+        setStatus("Camera error: " + err.message);
+      }
+    }
+
+    document.getElementById("camBtn").addEventListener("click", startCamera);
+
+    flipBtn.addEventListener("click", async () => {
+      facingMode = facingMode === "user" ? "environment" : "user";
+      flipBtn.textContent = `Flip: ${facingMode === "user" ? "Front" : "Back"}`;
+      applyMirror();
+      if (mode === "live") await startCamera();
+    });
+
+    vid.addEventListener("ended", () => {
+      if (mode === "file" && sessionFrames.length) saveCurrentReport("video_ended");
+    });
 
     document.getElementById("fileInput").addEventListener("change", async (e) => {
       const f = e.target.files?.[0];
       if (!f) return;
       stopMedia();
+      if (sessionFrames.length) saveCurrentReport("source_switch");
+      sessionFrames = [];
+      latestTelemetry = null;
+      baselineAsym = null;
+      mode = "file";
+      sourceLabel = f.name;
       blobUrl = URL.createObjectURL(f);
       vid.srcObject = null;
       vid.controls = true;
       vid.muted = true;
+      applyMirror();
       vid.src = blobUrl;
       setStatus(`Playing ${f.name}...`);
       try { await vid.play(); } catch (err) { setStatus("Play error: " + err.message); return; }
@@ -155,27 +366,9 @@
       try {
         await getModel();
         setStatus(`Analyzing ${f.name}`);
-        requestAnimationFrame(loop);
+        rafId = requestAnimationFrame(loop);
       } catch (err) {
         setStatus("Model error: " + err.message);
-      }
-    });
-
-    document.getElementById("camBtn").addEventListener("click", async () => {
-      stopMedia();
-      vid.src = "";
-      vid.controls = false;
-      vid.muted = true;
-      setStatus("Opening camera...");
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
-        vid.srcObject = stream;
-        await vid.play();
-        await getModel();
-        setStatus("Live camera analyzing.");
-        requestAnimationFrame(loop);
-      } catch (err) {
-        setStatus("Camera error: " + err.message);
       }
     });
   </script>
