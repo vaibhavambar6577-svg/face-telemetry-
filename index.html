@@ -7,7 +7,7 @@
   <style>
     :root {
       --bg: #070a10;
-      --panel: rgba(18, 24, 38, 0.86);
+      --panel: rgba(18, 24, 38, 0.88);
       --panel-solid: #111726;
       --border: rgba(148, 163, 184, 0.16);
       --text: #f1f5f9;
@@ -44,7 +44,7 @@
     button, label.btn {
       appearance: none; border: 1px solid var(--border); border-radius: 11px;
       padding: 9px 13px; font-size: 13px; font-weight: 600; color: var(--text);
-      background: rgba(30, 41, 59, 0.78); cursor: pointer;
+      background: rgba(30, 41, 59, 0.78); cursor: pointer; display: inline-flex; align-items: center;
     }
     button.primary { border: none; color: #041019; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
     button.active { border-color: var(--accent); color: var(--accent); }
@@ -193,89 +193,77 @@
     </section>
   </div>
 
-  <script>
-    window.__auraState = { mirrorMode: "auto" };
-    const statusEl = document.getElementById("statusText");
-    const setStatus = (msg) => { if (statusEl) statusEl.textContent = msg; };
+  <script type="module">
+    const $ = (id) => document.getElementById(id);
+    const vid = $("vid"), cvs = $("cvs"), ctx = cvs.getContext("2d");
+    const chart = $("chart"), cctx = chart.getContext("2d");
+    const statusText = $("statusText"), modeDot = $("modeDot");
 
-    window.addEventListener("error", (e) => setStatus("Script error: " + (e.message || "unknown")));
+    const state = {
+      mirrorMode: "auto",
+      mode: "idle",
+      stream: null,
+      blobUrl: null,
+      audioCtx: null,
+      analyser: null,
+      audioData: null,
+      landmarker: null,
+      loadingModel: false,
+      rafId: null,
+      lastTime: -1,
+      lastFlag: -999,
+      calUntil: 0,
+      eyeClosed: false,
+      baseExpr: "neutral",
+      peakInc: 0,
+      truth: 0,
+      uncertain: 0,
+      lie: 0,
+      wasSpeaking: false,
+      pauses: 0,
+      lastSpeechEnd: 0,
+    };
+
+    const logs = [], history = [], flags = [], blinkTimes = [], asymBase = [], flashEvents = [];
+    const smoothedBs = {}, prevBs = {};
+
+    const setStatus = (msg) => { if (statusText) statusText.textContent = msg; };
+    window.addEventListener("error", (e) => setStatus("Error: " + (e.message || "script failure")));
     window.addEventListener("unhandledrejection", (e) => {
-      const msg = e.reason && e.reason.message ? e.reason.message : String(e.reason || "promise error");
-      setStatus("Async error: " + msg);
+      const r = e.reason;
+      setStatus("Async error: " + (r && r.message ? r.message : String(r || "rejected")));
     });
+
+    function applyMirror() {
+      const on = state.mirrorMode === "on" || (state.mirrorMode === "auto" && state.mode === "live");
+      vid.classList.toggle("mirrored", on);
+      cvs.classList.toggle("mirrored", on);
+    }
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
         document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
         btn.classList.add("active");
-        const panel = document.getElementById("tab-" + btn.dataset.tab);
-        if (panel) panel.classList.add("active");
+        $("tab-" + btn.dataset.tab)?.classList.add("active");
       });
     });
 
-    const mirrorBtnEl = document.getElementById("mirrorBtn");
-    mirrorBtnEl.addEventListener("click", () => {
-      const s = window.__auraState;
-      s.mirrorMode = s.mirrorMode === "auto" ? "on" : s.mirrorMode === "on" ? "off" : "auto";
-      mirrorBtnEl.textContent = "Mirror: " + s.mirrorMode[0].toUpperCase() + s.mirrorMode.slice(1);
-      if (typeof window.__auraApplyMirror === "function") window.__auraApplyMirror();
+    $("mirrorBtn").addEventListener("click", () => {
+      state.mirrorMode = state.mirrorMode === "auto" ? "on" : state.mirrorMode === "on" ? "off" : "auto";
+      $("mirrorBtn").textContent = "Mirror: " + state.mirrorMode[0].toUpperCase() + state.mirrorMode.slice(1);
+      applyMirror();
     });
 
-    document.getElementById("calBtn").addEventListener("click", () => {
-      if (typeof window.__auraCalibrate === "function") window.__auraCalibrate();
-    });
-    document.getElementById("dlBtn").addEventListener("click", () => {
-      if (typeof window.__auraExportJsonl === "function") window.__auraExportJsonl();
-      else setStatus("No frames logged yet to export.");
-    });
-    document.getElementById("repBtn").addEventListener("click", () => {
-      if (typeof window.__auraExportReport === "function") window.__auraExportReport();
-      else setStatus("No session data yet for report.");
-    });
-  </script>
-
-  <script type="module">
-    const vid = document.getElementById("vid");
-    const cvs = document.getElementById("cvs");
-    const ctx = cvs.getContext("2d");
-    const chart = document.getElementById("chart");
-    const cctx = chart.getContext("2d");
-    const statusText = document.getElementById("statusText");
-    const qualityText = document.getElementById("qualityText");
-    const frameCount = document.getElementById("frameCount");
-    const verdictText = document.getElementById("verdictText");
-    const verdictMeta = document.getElementById("verdictMeta");
-    const modeDot = document.getElementById("modeDot");
-
-    let visionMod = null, landmarker = null, stream = null, objectUrl = null;
-    let audioCtx = null, analyser = null, audioData = null;
-    let mode = "idle", rafId = null, lastVideoTime = -1, lastFlagTime = -999;
-    let calibrationUntil = 0, modelLoading = false;
-
-    const logs = [], history = [], flags = [], blinkTimes = [], asymBaseline = [];
-    const smoothedBs = {}, prevBs = {}, flashEvents = [];
-    let eyeClosed = false, baseExpr = "neutral", peakInc = 0;
-    let truthFrames = 0, uncertainFrames = 0, lieFrames = 0;
-    let wasSpeaking = false, pauseCount = 0, lastSpeechEnd = 0;
-
-    function applyMirror() {
-      const mm = window.__auraState.mirrorMode;
-      const m = mm === "on" || (mm === "auto" && mode === "live");
-      vid.classList.toggle("mirrored", m);
-      cvs.classList.toggle("mirrored", m);
-    }
-    window.__auraApplyMirror = applyMirror;
-
-    window.__auraCalibrate = () => {
-      asymBaseline.length = 0;
-      calibrationUntil = performance.now() + 3000;
+    $("calBtn").addEventListener("click", () => {
+      asymBase.length = 0;
+      state.calUntil = performance.now() + 3000;
       const last = logs.at(-1);
-      if (last) baseExpr = last.expression;
-      statusText.textContent = "Calibrating neutral baseline for 3s...";
-    };
+      if (last) state.baseExpr = last.expression;
+      setStatus("Calibrating neutral baseline for 3s...");
+    });
 
-    function downloadFile(content, mime, filename) {
+    function download(content, mime, filename) {
       const blob = new Blob([content], { type: mime });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -283,18 +271,134 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    window.__auraExportJsonl = () => downloadFile(logs.map(r => JSON.stringify(r)).join("\n"), "application/jsonl", `auralens_${mode}.jsonl`);
-    window.__auraExportReport = () => {
-      const total = Math.max(1, truthFrames + uncertainFrames + lieFrames);
-      const report = {
-        mode, frames: logs.length, baselineExpression: baseExpr, peakDrift: Number(peakInc.toFixed(2)),
-        truthPct: Number(((truthFrames / total) * 100).toFixed(1)),
-        uncertainPct: Number(((uncertainFrames / total) * 100).toFixed(1)),
-        liePct: Number(((lieFrames / total) * 100).toFixed(1)),
-        audioPauses: pauseCount, flashEvents: flashEvents.slice(0, 25), flags,
-      };
-      downloadFile(JSON.stringify(report, null, 2), "application/json", `auralens_report_${mode}.json`);
-    };
+    $("dlBtn").addEventListener("click", () => {
+      if (!logs.length) return setStatus("No frames logged yet.");
+      download(logs.map((r) => JSON.stringify(r)).join("\n"), "application/jsonl", `auralens_${state.mode}.jsonl`);
+    });
+
+    $("repBtn").addEventListener("click", () => {
+      const total = Math.max(1, state.truth + state.uncertain + state.lie);
+      download(JSON.stringify({
+        mode: state.mode, frames: logs.length, baselineExpression: state.baseExpr,
+        peakDrift: Number(state.peakInc.toFixed(2)),
+        truthPct: Number(((state.truth / total) * 100).toFixed(1)),
+        uncertainPct: Number(((state.uncertain / total) * 100).toFixed(1)),
+        liePct: Number(((state.lie / total) * 100).toFixed(1)),
+        audioPauses: state.pauses, flashEvents: flashEvents.slice(0, 25), flags,
+      }, null, 2), "application/json", `auralens_report_${state.mode}.json`);
+    });
+
+    function cleanupMedia(keepBlob = false) {
+      if (state.rafId) { cancelAnimationFrame(state.rafId); state.rafId = null; }
+      state.lastTime = -1;
+      if (state.stream) { state.stream.getTracks().forEach((t) => t.stop()); state.stream = null; }
+      if (state.audioCtx) { state.audioCtx.close().catch(() => {}); state.audioCtx = null; state.analyser = null; }
+      if (!keepBlob && state.blobUrl) { URL.revokeObjectURL(state.blobUrl); state.blobUrl = null; }
+      state.wasSpeaking = false;
+    }
+
+    async function initLandmarker() {
+      if (state.landmarker) return state.landmarker;
+      if (state.loadingModel) return null;
+      state.loadingModel = true;
+      try {
+        setStatus("Loading MediaPipe vision module...");
+        const mp = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3");
+        const vision = await mp.FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
+        );
+        const modelAssetPath =
+          "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+        for (const delegate of ["GPU", "CPU"]) {
+          try {
+            setStatus(`Loading FaceLandmarker (${delegate})...`);
+            state.landmarker = await mp.FaceLandmarker.createFromOptions(vision, {
+              baseOptions: { modelAssetPath, delegate },
+              runningMode: "VIDEO",
+              outputFaceBlendshapes: true,
+              outputFacialTransformationMatrixes: true,
+              numFaces: 1,
+            });
+            return state.landmarker;
+          } catch {}
+        }
+        throw new Error("GPU and CPU FaceLandmarker init failed.");
+      } finally {
+        state.loadingModel = false;
+      }
+    }
+
+    $("fileInput").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const prevBlob = state.blobUrl;
+      cleanupMedia(true);
+      state.mode = "file";
+      modeDot.className = "dot file";
+      state.blobUrl = URL.createObjectURL(file);
+      vid.srcObject = null;
+      vid.controls = true;
+      vid.muted = true;
+      vid.removeAttribute("crossorigin");
+      applyMirror();
+      vid.src = state.blobUrl;
+      setStatus(`Opening ${file.name}...`);
+      try {
+        await vid.play();
+        if (prevBlob) URL.revokeObjectURL(prevBlob);
+      } catch (err) {
+        setStatus(`Upload play failed: ${err.message || err}`);
+        e.target.value = "";
+        return;
+      }
+      e.target.value = "";
+      try {
+        await initLandmarker();
+        state.calUntil = performance.now() + 3000;
+        setStatus(`Analyzing ${file.name}`);
+        state.rafId = requestAnimationFrame(loop);
+      } catch (err) {
+        setStatus(`Video playing; AI unavailable: ${err.message || err}`);
+      }
+    });
+
+    $("liveBtn").addEventListener("click", async () => {
+      cleanupMedia(false);
+      state.mode = "live";
+      modeDot.className = "dot live";
+      vid.src = "";
+      vid.controls = false;
+      vid.muted = true;
+      applyMirror();
+      setStatus("Requesting camera...");
+      try {
+        try {
+          state.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true });
+        } catch {
+          state.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+        }
+        if (state.stream.getAudioTracks().length) {
+          try {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            state.audioCtx = new AC();
+            const src = state.audioCtx.createMediaStreamSource(state.stream);
+            state.analyser = state.audioCtx.createAnalyser();
+            state.analyser.fftSize = 512;
+            state.audioData = new Uint8Array(state.analyser.frequencyBinCount);
+            src.connect(state.analyser);
+          } catch {}
+        }
+        vid.srcObject = state.stream;
+        await vid.play();
+        await initLandmarker();
+        state.calUntil = performance.now() + 3000;
+        setStatus("Live camera active (3s auto-calibrating).");
+        state.rafId = requestAnimationFrame(loop);
+      } catch (err) {
+        modeDot.className = "dot";
+        setStatus(`Camera error: ${err.message || err}`);
+      }
+    });
 
     function inferEmotions(bs) {
       const smile = ((bs.mouthSmileLeft || 0) + (bs.mouthSmileRight || 0)) * 0.5;
@@ -313,76 +417,4 @@
       };
       let top = "neutral", best = 0;
       for (const [k, v] of Object.entries(map)) if (v > best) { best = v; top = k; }
-      return { top, conf: best, map };
-    }
-
-    function extractPose(res) {
-      const mat = res.facialTransformationMatrixes?.[0]?.data;
-      if (!mat || mat.length < 16) return { yaw: 0, pitch: 0 };
-      return {
-        pitch: Math.asin(Math.max(-1, Math.min(1, -mat[8]))) * (180 / Math.PI),
-        yaw: Math.atan2(mat[4], mat[0]) * (180 / Math.PI),
-      };
-    }
-
-    function computeQuality(lm, yaw, pitch) {
-      let minX = 1, maxX = 0, minY = 1, maxY = 0;
-      for (const p of lm) {
-        if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
-        if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
-      }
-      const boxArea = (maxX - minX) * (maxY - minY);
-      const posePenalty = Math.min(0.5, (Math.abs(yaw) + Math.abs(pitch)) / 140);
-      const sizeScore = Math.min(1, boxArea / 0.14);
-      const q = Math.max(0, Math.min(1, sizeScore * (1 - posePenalty)));
-      return { q, label: q >= 0.65 ? "Good" : q >= 0.35 ? "Fair" : "Low (center/light)" };
-    }
-
-    function sampleAudio() {
-      if (!analyser || !audioData) return { state: "No mic", rms: 0 };
-      analyser.getByteTimeDomainData(audioData);
-      let sum = 0;
-      for (let i = 0; i < audioData.length; i++) { const v = (audioData[i] - 128) / 128; sum += v * v; }
-      const rms = Math.sqrt(sum / audioData.length);
-      const now = performance.now() / 1000;
-      const speaking = rms > 0.045;
-      if (wasSpeaking && !speaking) lastSpeechEnd = now;
-      if (!wasSpeaking && speaking && lastSpeechEnd > 0 && (now - lastSpeechEnd) > 0.7) { pauseCount++; lastSpeechEnd = 0; }
-      wasSpeaking = speaking;
-      return { state: speaking ? "Speaking" : "Quiet", rms };
-    }
-
-    function drawChart() {
-      const w = chart.width, h = chart.height;
-      cctx.clearRect(0, 0, w, h);
-      cctx.strokeStyle = "rgba(148,163,184,0.16)";
-      for (const r of [0.30, 0.58]) {
-        const y = h - (r * (h - 14) + 7);
-        cctx.beginPath(); cctx.moveTo(0, y); cctx.lineTo(w, y); cctx.stroke();
-      }
-      if (history.length < 2) return;
-      cctx.strokeStyle = "#38bdf8"; cctx.lineWidth = 2.2; cctx.beginPath();
-      history.forEach((v, i) => {
-        const x = (i / (history.length - 1)) * (w - 8) + 4;
-        const y = h - (v * (h - 14) + 7);
-        i === 0 ? cctx.moveTo(x, y) : cctx.lineTo(x, y);
-      });
-      cctx.stroke();
-    }
-
-    async function ensureModel() {
-      if (landmarker) return landmarker;
-      if (modelLoading) return null;
-      modelLoading = true;
-      try {
-        if (!visionMod) {
-          statusText.textContent = "Loading MediaPipe module...";
-          visionMod = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3");
-        }
-        const { FaceLandmarker, FilesetResolver } = visionMod;
-        const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
-        const modelAssetPath = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
-        let lastErr = null;
-        for (const delegate of ["GPU", "CPU"]) {
-          try {
-            statusText.textContent = `Loading FaceLan
+  
