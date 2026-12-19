@@ -3,31 +3,40 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>AuraLens Simple</title>
+  <title>AuraLens Pro — Multi-Signal Telemetry</title>
   <style>
-    body { margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: #0b0f19; color: #f1f5f9; }
+    body { margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: #090d16; color: #f1f5f9; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-    button, label { padding: 10px 14px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #fff; font-weight: 600; cursor: pointer; }
+    button, label, input[type="url"] {
+      padding: 9px 13px; border-radius: 8px; border: 1px solid #334155;
+      background: #162033; color: #f8fafc; font-size: 13px; font-weight: 600;
+    }
+    button, label { cursor: pointer; }
     button.active { border-color: #38bdf8; color: #38bdf8; }
-    input[type=file] { display: none; }
-    .panel { display: none; max-width: 720px; }
+    input[type="file"] { display: none; }
+    input[type="url"] { flex: 1; min-width: 220px; cursor: text; font-weight: 400; }
+    .panel { display: none; max-width: 860px; }
     .panel.active { display: block; }
     .box { position: relative; width: 100%; background: #000; border-radius: 10px; overflow: hidden; }
     video, canvas { display: block; width: 100%; height: auto; }
     canvas { position: absolute; inset: 0; pointer-events: none; }
     .mirror { transform: scaleX(-1); }
-    #verdict { font-size: 20px; font-weight: 800; margin: 10px 0 4px; }
-    #status { font-size: 13px; color: #94a3b8; margin-bottom: 10px; }
-    #out { font-size: 13px; white-space: pre-wrap; background: #111827; padding: 10px; border-radius: 8px; margin-top: 10px; }
-    .report-card { background: #111827; border: 1px solid #334155; border-radius: 8px; padding: 10px; margin-bottom: 10px; }
-    .report-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
-    .report-json { font-size: 12px; white-space: pre-wrap; color: #cbd5e1; margin: 0; max-height: 220px; overflow: auto; }
+    .banner { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin: 10px 0 6px; }
+    #verdict { font-size: 20px; font-weight: 800; }
+    .muted { font-size: 12.5px; color: #94a3b8; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 10px 0; }
+    .card { background: #111827; border: 1px solid #253248; border-radius: 8px; padding: 9px; }
+    .card .k { font-size: 11px; color: #94a3b8; text-transform: uppercase; }
+    .card .v { font-size: 17px; font-weight: 700; margin-top: 2px; }
+    pre { font-size: 12px; white-space: pre-wrap; background: #111827; border: 1px solid #253248; padding: 10px; border-radius: 8px; overflow: auto; }
+    .note { font-size: 12px; color: #fbbf24; margin: 8px 0; }
   </style>
 </head>
 <body>
   <div class="row">
-    <button id="tabLiveBtn" class="active" type="button">Live / Video</button>
-    <button id="tabReportsBtn" type="button">Reports (<span id="repCount">0</span>)</button>
+    <button id="tabLive" class="active" type="button">Live / Video</button>
+    <button id="tabCompare" type="button">AI Compare</button>
+    <button id="tabReports" type="button">Reports (<span id="repCount">0</span>)</button>
   </div>
 
   <div id="panelLive" class="panel active">
@@ -36,341 +45,131 @@
       <button id="flipBtn" type="button">Flip: Front</button>
       <label for="fileInput">Upload Video</label>
       <input id="fileInput" type="file" accept="video/*" />
-      <button id="calBtn" type="button">Calibrate</button>
-      <button id="saveRepBtn" type="button">Save Report</button>
+      <button id="calBtn" type="button">Calibrate (3s)</button>
+      <button id="saveBtn" type="button">Save Report</button>
     </div>
 
-    <div id="verdict">STANDBY</div>
-    <div id="status">Ready.</div>
+    <div class="banner">
+      <div id="verdict">STANDBY</div>
+      <div id="status" class="muted">Ready.</div>
+    </div>
 
     <div class="box">
       <video id="vid" playsinline controls muted></video>
       <canvas id="cvs"></canvas>
     </div>
 
-    <pre id="out">Emotions &amp; landmarks will appear here.</pre>
+    <div class="grid">
+      <div class="card"><div class="k">Expression</div><div class="v" id="mExpr">—</div></div>
+      <div class="card"><div class="k">Z-Drift</div><div class="v" id="mDrift">0.00</div></div>
+      <div class="card"><div class="k">Quality Gate</div><div class="v" id="mQual">—</div></div>
+      <div class="card"><div class="k">Pose (Y/P)</div><div class="v" id="mPose">0°/0°</div></div>
+      <div class="card"><div class="k">Voice / Pauses</div><div class="v" id="mVoice">Idle / 0</div></div>
+    </div>
+
+    <pre id="out">Waiting for frames...</pre>
+    <div class="note">Heuristic behavioral telemetry only — not a forensic lie detector.</div>
+  </div>
+
+  <div id="panelCompare" class="panel">
+    <p class="muted">
+      Compare local MediaPipe telemetry against a second AI model via your own HTTPS proxy/worker (avoids exposing API keys in GitHub Pages).
+    </p>
+    <div class="row">
+      <input id="proxyUrl" type="url" placeholder="https://your-worker.example.com/compare-face" />
+      <button id="runCompareBtn" type="button">Compare Latest Session</button>
+    </div>
+    <pre id="compareOut">No external AI comparison run yet.</pre>
   </div>
 
   <div id="panelReports" class="panel">
     <div class="row">
-      <button id="dlAllBtn" type="button">Download All (.jsonl)</button>
-      <button id="clearRepBtn" type="button">Clear Reports</button>
+      <button id="dlAllBtn" type="button">Export JSONL</button>
+      <button id="clearRepBtn" type="button">Clear Saved</button>
     </div>
-    <div id="reportsList">No reports saved yet.</div>
+    <div id="reportsList" class="muted">No reports saved yet.</div>
   </div>
 
   <script type="module">
-    import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3";
+    const STORAGE_KEY = "auralens_pro_reports_v1";
+    const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task"; //
 
-    const vid = document.getElementById("vid");
-    const cvs = document.getElementById("cvs");
-    const ctx = cvs.getContext("2d");
-    const statusEl = document.getElementById("status");
-    const verdictEl = document.getElementById("verdict");
-    const outEl = document.getElementById("out");
-    const flipBtn = document.getElementById("flipBtn");
-    const repCountEl = document.getElementById("repCount");
-    const reportsListEl = document.getElementById("reportsList");
+    const $ = (id) => document.getElementById(id);
+    const vid = $("vid"), cvs = $("cvs"), ctx = cvs.getContext("2d");
 
-    let landmarker = null;
-    let stream = null;
-    let blobUrl = null;
-    let mode = "idle"; // "live" | "file" | "idle"
-    let sourceLabel = "none";
-    let facingMode = "user"; // "user" | "environment"
-    let rafId = null;
-    let lastTime = -1;
-    let baselineAsym = null;
-    let latestTelemetry = null;
-    let sessionFrames = [];
-    const reports = [];
+    let mpMod = null, landmarker = null, stream = null, blobUrl = null;
+    let audioCtx = null, analyser = null, audioBuf = null;
+    let mode = "idle", sourceLabel = "none", facing = "user";
+    let rafId = null, lastTime = -1, calUntil = 0;
+    let baselineSamples = [], frames = [], latest = null, lastCompare = null;
+    let wasSpeaking = false, pauses = 0, lastSpeechEnd = 0, flashCount = 0;
+    const prevBs = {}, smoothBs = {};
 
-    const setStatus = (m) => { statusEl.textContent = m; };
+    const reports = (() => {
+      try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); } catch { return []; }
+    })();
 
-    function setTab(which) {
-      const isLive = which === "live";
-      document.getElementById("tabLiveBtn").classList.toggle("active", isLive);
-      document.getElementById("tabReportsBtn").classList.toggle("active", !isLive);
-      document.getElementById("panelLive").classList.toggle("active", isLive);
-      document.getElementById("panelReports").classList.toggle("active", !isLive);
-      if (!isLive) renderReports();
+    const setStatus = (m) => { $("status").textContent = m; };
+    const persistReports = () => {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(reports.slice(0, 50))); } catch {}
+      $("repCount").textContent = String(reports.length);
+    };
+
+    function switchTab(name) {
+      for (const [btn, panel] of [["tabLive", "panelLive"], ["tabCompare", "panelCompare"], ["tabReports", "panelReports"]]) {
+        $(btn).classList.toggle("active", btn === name);
+        $(panel).classList.toggle("active", btn === name);
+      }
+      if (name === "tabReports") renderReports();
     }
-
-    document.getElementById("tabLiveBtn").addEventListener("click", () => setTab("live"));
-    document.getElementById("tabReportsBtn").addEventListener("click", () => setTab("reports"));
+    $("tabLive").onclick = () => switchTab("tabLive");
+    $("tabCompare").onclick = () => switchTab("tabCompare");
+    $("tabReports").onclick = () => switchTab("tabReports");
 
     function applyMirror() {
-      const mirror = mode === "live" && facingMode === "user";
-      vid.classList.toggle("mirror", mirror);
-      cvs.classList.toggle("mirror", mirror);
+      const m = mode === "live" && facing === "user";
+      vid.classList.toggle("mirror", m);
+      cvs.classList.toggle("mirror", m);
     }
 
     function stopMedia() {
       if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
       if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+      if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; analyser = null; }
       if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
       lastTime = -1;
     }
 
-    function triggerDownload(content, filename, mime) {
-      const blob = new Blob([content], { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-
-    function buildReport() {
-      const count = sessionFrames.length;
-      const avg = (key) => count ? Number((sessionFrames.reduce((s, r) => s + r[key], 0) / count).toFixed(3)) : 0;
-      const peakDrift = count ? Math.max(...sessionFrames.map((r) => r.drift)) : 0;
-      const verdictCounts = { TRUTH: 0, UNCERTAIN: 0, LIE: 0 };
-      for (const f of sessionFrames) {
-        if (f.verdict.startsWith("LIE")) verdictCounts.LIE++;
-        else if (f.verdict.startsWith("UNCERTAIN")) verdictCounts.UNCERTAIN++;
-        else verdictCounts.TRUTH++;
-      }
-      return {
-        id: "rep_" + Date.now(),
-        createdAt: new Date().toISOString(),
-        mode,
-        source: sourceLabel,
-        facingMode: mode === "live" ? facingMode : null,
-        framesAnalyzed: count,
-        verdictCounts,
-        avgDrift: avg("drift"),
-        peakDrift: Number(peakDrift.toFixed(3)),
-        avgBlink: avg("blink"),
-        latest: latestTelemetry,
-      };
-    }
-
-    function saveCurrentReport(reason = "manual") {
-      if (!sessionFrames.length && !latestTelemetry) {
-        setStatus("Nothing to save yet.");
-        return;
-      }
-      const rep = { ...buildReport(), reason };
-      reports.unshift(rep);
-      repCountEl.textContent = String(reports.length);
-      renderReports();
-      setStatus(`Saved report (${rep.framesAnalyzed} frames).`);
-    }
-
-    function renderReports() {
-      repCountEl.textContent = String(reports.length);
-      if (!reports.length) {
-        reportsListEl.textContent = "No reports saved yet.";
-        return;
-      }
-      reportsListEl.innerHTML = "";
-      reports.forEach((rep, idx) => {
-        const card = document.createElement("div");
-        card.className = "report-card";
-
-        const head = document.createElement("div");
-        head.className = "report-head";
-        const title = document.createElement("strong");
-        title.textContent = `${rep.source} • ${rep.latest ? rep.latest.verdict : "STANDBY"} (${rep.framesAnalyzed} frames)`;
-
-        const dlBtn = document.createElement("button");
-        dlBtn.type = "button";
-        dlBtn.textContent = "Download JSON";
-        dlBtn.addEventListener("click", () => {
-          triggerDownload(JSON.stringify(rep, null, 2), `${rep.id}.json`, "application/json");
-        });
-
-        head.append(title, dlBtn);
-
-        const pre = document.createElement("pre");
-        pre.className = "report-json";
-        pre.textContent = JSON.stringify(rep, null, 2);
-
-        card.append(head, pre);
-        reportsListEl.appendChild(card);
-      });
-    }
-
-    document.getElementById("saveRepBtn").addEventListener("click", () => saveCurrentReport("manual"));
-    document.getElementById("dlAllBtn").addEventListener("click", () => {
-      if (!reports.length) return;
-      triggerDownload(reports.map((r) => JSON.stringify(r)).join("\n"), "auralens_reports.jsonl", "application/jsonl");
-    });
-    document.getElementById("clearRepBtn").addEventListener("click", () => {
-      reports.length = 0;
-      renderReports();
-    });
-
-    document.getElementById("calBtn").addEventListener("click", () => {
-      baselineAsym = null;
-      setStatus("Baseline reset — hold neutral face.");
-    });
-
-    async function getModel() {
+    async function loadLandmarker() {
       if (landmarker) return landmarker;
-      setStatus("Loading FaceLandmarker...");
-      const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
-      );
-      const opts = {
-        runningMode: "VIDEO",
-        outputFaceBlendshapes: true,
-        numFaces: 1,
-        baseOptions: {
-          modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
-          delegate: "GPU",
-        },
-      };
-      try {
-        landmarker = await FaceLandmarker.createFromOptions(vision, opts);
-      } catch {
-        opts.baseOptions.delegate = "CPU";
-        landmarker = await FaceLandmarker.createFromOptions(vision, opts);
-      }
-      return landmarker;
-    }
-
-    function emotionsFrom(bs) {
-      const smile = ((bs.mouthSmileLeft || 0) + (bs.mouthSmileRight || 0)) * 0.5;
-      const frown = ((bs.mouthFrownLeft || 0) + (bs.mouthFrownRight || 0)) * 0.5;
-      const browUp = bs.browInnerUp || 0;
-      const browDown = ((bs.browDownLeft || 0) + (bs.browDownRight || 0)) * 0.5;
-      const sneer = ((bs.noseSneerLeft || 0) + (bs.noseSneerRight || 0)) * 0.5;
-      const scores = {
-        happy: smile * 1.2,
-        sad: frown * 1.2,
-        surprised: (browUp + (bs.jawOpen || 0)) * 0.6,
-        angry: browDown * 1.1,
-        disgust: sneer * 1.3,
-        neutral: Math.max(0, 1 - (smile + frown + browUp + browDown) * 0.8),
-      };
-      const top = Object.entries(scores).sort((a, b) => b[1] - a[1])[0];
-      return { top: top[0], conf: top[1], scores };
-    }
-
-    async function loop() {
-      if (mode === "idle") return;
-      if (landmarker && vid.readyState >= 2 && vid.currentTime !== lastTime) {
-        lastTime = vid.currentTime;
-        if (cvs.width !== vid.videoWidth || cvs.height !== vid.videoHeight) {
-          cvs.width = vid.videoWidth || 640;
-          cvs.height = vid.videoHeight || 480;
-        }
-        const res = landmarker.detectForVideo(vid, performance.now());
-        ctx.clearRect(0, 0, cvs.width, cvs.height);
-
-        const lm = res.faceLandmarks?.[0];
-        const cats = res.faceBlendshapes?.[0]?.categories || [];
-        if (lm) {
-          ctx.fillStyle = "#38bdf8";
-          for (let i = 0; i < lm.length; i += 4) {
-            ctx.fillRect(lm[i].x * cvs.width, lm[i].y * cvs.height, 2.5, 2.5);
-          }
-
-          const bs = Object.fromEntries(cats.map((c) => [c.categoryName, c.score]));
-          const asym = (
-            Math.abs((bs.browDownLeft || 0) - (bs.browDownRight || 0)) +
-            Math.abs((bs.mouthSmileLeft || 0) - (bs.mouthSmileRight || 0))
-          ) * 0.5;
-          if (baselineAsym === null) baselineAsym = asym;
-          const drift = Math.min(1, Math.max(0, Math.abs(asym - baselineAsym) * 5 + (bs.browInnerUp || 0) * 0.3));
-          const verdict = drift >= 0.58 ? "LIE (HIGH DRIFT)" : drift >= 0.30 ? "UNCERTAIN" : "TRUTH";
-          const emo = emotionsFrom(bs);
-          const blink = Number((((bs.eyeBlinkLeft || 0) + (bs.eyeBlinkRight || 0)) * 0.5).toFixed(2));
-
-          verdictEl.textContent = verdict;
-          latestTelemetry = {
-            t: Number(vid.currentTime.toFixed(2)),
-            verdict,
-            topEmotion: emo.top,
-            confidence: Number(emo.conf.toFixed(2)),
-            blink,
-            drift: Number(drift.toFixed(2)),
-            emotions: Object.fromEntries(Object.entries(emo.scores).map(([k, v]) => [k, Number(v.toFixed(2))])),
-          };
-          sessionFrames.push(latestTelemetry);
-          if (sessionFrames.length > 1800) sessionFrames.shift();
-
-          outEl.textContent =
-            `Top Emotion: ${emo.top} (${Math.round(emo.conf * 100)}%) | Blink: ${blink} | Drift: ${drift.toFixed(2)}\n` +
-            Object.entries(emo.scores).map(([k, v]) => `${k}: ${Math.round(v * 100)}%`).join("  ");
-        } else {
-          setStatus("No face in frame.");
+      setStatus("Loading vision runtime...");
+      if (!mpMod) {
+        try {
+          mpMod = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0"); //
+        } catch {
+          mpMod = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3"); //
         }
       }
-      rafId = requestAnimationFrame(loop);
+      const wasmBase = mpMod === undefined
+        ? "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm" //
+        : "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"; //
+      const vision = await mpMod.FilesetResolver.forVisionTasks(wasmBase);
+      for (const delegate of ["GPU", "CPU"]) {
+        try {
+          landmarker = await mpMod.FaceLandmarker.createFromOptions(vision, {
+            runningMode: "VIDEO",
+            numFaces: 1,
+            outputFaceBlendshapes: true,
+            outputFacialTransformationMatrixes: true,
+            baseOptions: { modelAssetPath: MODEL_URL, delegate },
+          });
+          return landmarker;
+        } catch {}
+      }
+      throw new Error("FaceLandmarker failed on GPU and CPU.");
     }
 
-    async function startCamera() {
-      stopMedia();
-      if (sessionFrames.length) saveCurrentReport("source_switch");
-      sessionFrames = [];
-      latestTelemetry = null;
-      baselineAsym = null;
-      mode = "live";
-      sourceLabel = `camera_${facingMode}`;
-      vid.src = "";
-      vid.controls = false;
-      vid.muted = true;
-      applyMirror();
-      setStatus(`Opening ${facingMode === "user" ? "front" : "back"} camera...`);
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: facingMode } },
-          audio: false,
-        });
-        vid.srcObject = stream;
-        await vid.play();
-        await getModel();
-        setStatus(`Live ${facingMode === "user" ? "front" : "back"} camera analyzing.`);
-        rafId = requestAnimationFrame(loop);
-      } catch (err) {
-        setStatus("Camera error: " + err.message);
-      }
-    }
-
-    document.getElementById("camBtn").addEventListener("click", startCamera);
-
-    flipBtn.addEventListener("click", async () => {
-      facingMode = facingMode === "user" ? "environment" : "user";
-      flipBtn.textContent = `Flip: ${facingMode === "user" ? "Front" : "Back"}`;
-      applyMirror();
-      if (mode === "live") await startCamera();
-    });
-
-    vid.addEventListener("ended", () => {
-      if (mode === "file" && sessionFrames.length) saveCurrentReport("video_ended");
-    });
-
-    document.getElementById("fileInput").addEventListener("change", async (e) => {
-      const f = e.target.files?.[0];
-      if (!f) return;
-      stopMedia();
-      if (sessionFrames.length) saveCurrentReport("source_switch");
-      sessionFrames = [];
-      latestTelemetry = null;
-      baselineAsym = null;
-      mode = "file";
-      sourceLabel = f.name;
-      blobUrl = URL.createObjectURL(f);
-      vid.srcObject = null;
-      vid.controls = true;
-      vid.muted = true;
-      applyMirror();
-      vid.src = blobUrl;
-      setStatus(`Playing ${f.name}...`);
-      try { await vid.play(); } catch (err) { setStatus("Play error: " + err.message); return; }
-      e.target.value = "";
-      try {
-        await getModel();
-        setStatus(`Analyzing ${f.name}`);
-        rafId = requestAnimationFrame(loop);
-      } catch (err) {
-        setStatus("Model error: " + err.message);
-      }
-    });
-  </script>
-</body>
-</html>
+    function poseFromMatrix(res) {
+      const m = res.facialTransformationMatrixes?.[0]?.data;
+      if (!m || m.length < 16) return { yaw: 0, pitch: 0 };
+      
